@@ -1,3 +1,4 @@
+use crate::cursor::CursorManager;
 use crate::devices::InputEvent;
 use crate::graphics::{
     color::{Color, PixelFormat},
@@ -38,6 +39,7 @@ pub struct DesktopShell<'a> {
     context_y: i32,
     shutdown_menu_open: bool,
     settings: SettingsManager<64>,
+    cursor: CursorManager,
 }
 
 impl<'a> DesktopShell<'a> {
@@ -68,6 +70,7 @@ impl<'a> DesktopShell<'a> {
             context_y: 0,
             shutdown_menu_open: false,
             settings: SettingsManager::new(),
+            cursor: CursorManager::new(),
         })
     }
 
@@ -93,6 +96,14 @@ impl<'a> DesktopShell<'a> {
 
     pub fn settings_mut(&mut self) -> &mut SettingsManager<64> {
         &mut self.settings
+    }
+
+    pub fn cursor(&self) -> &CursorManager {
+        &self.cursor
+    }
+
+    pub fn cursor_mut(&mut self) -> &mut CursorManager {
+        &mut self.cursor
     }
 
     pub fn apply_settings_theme(&mut self) {
@@ -147,7 +158,7 @@ impl<'a> DesktopShell<'a> {
         if self.shutdown_menu_open {
             self.render_shutdown_menu(target)?;
         }
-        draw_pointer(target, self.pointer_x, self.pointer_y)
+        self.cursor.render(target)
     }
 
     fn process_pointer(
@@ -168,6 +179,7 @@ impl<'a> DesktopShell<'a> {
             .pointer_y
             .saturating_sub(delta_y as i32)
             .clamp(0, screen_height.saturating_sub(1) as i32);
+        self.cursor.move_to(self.pointer_x, self.pointer_y);
         let left_was_down = self.previous_buttons & 1 != 0;
         let left_is_down = buttons & 1 != 0;
         let right_was_down = self.previous_buttons & 2 != 0;
@@ -512,19 +524,6 @@ fn draw_wallpaper<T: RasterTarget>(
         height,
         Color::rgba(214, 249, 246, 42),
     )
-}
-
-fn draw_pointer<T: RasterTarget>(target: &mut T, x: i32, y: i32) -> Result<(), GraphicsError> {
-    let black = Color::rgb(18, 30, 39);
-    let white = Color::WHITE;
-    drawing::draw_line(target, x, y, x + 1, y + 15, black)?;
-    drawing::draw_line(target, x + 1, y + 15, x + 5, y + 11, black)?;
-    drawing::draw_line(target, x + 5, y + 11, x + 9, y + 19, black)?;
-    drawing::draw_line(target, x + 7, y + 9, x + 12, y + 7, black)?;
-    drawing::draw_line(target, x, y, x + 1, y + 13, white)?;
-    drawing::draw_line(target, x + 1, y + 13, x + 4, y + 10, white)?;
-    drawing::draw_line(target, x + 4, y + 10, x + 8, y + 17, white)?;
-    drawing::draw_line(target, x + 7, y + 8, x + 10, y + 7, white)
 }
 
 #[cfg(test)]

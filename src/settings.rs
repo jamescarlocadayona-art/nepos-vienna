@@ -138,6 +138,13 @@ pub enum SettingKey {
     SleepTimeoutSeconds,
     TimeZone,
     SystemSoundTheme,
+    CursorTheme,
+    CursorSize,
+    PointerSpeed,
+    PointerAcceleration,
+    ScrollSpeed,
+    LeftHandedMouse,
+    CursorVisible,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -352,7 +359,9 @@ fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), Settings
             | SettingKey::NetworkAutoDhcp
             | SettingKey::FirewallEnabled
             | SettingKey::HighContrast
-            | SettingKey::ReducedAnimations,
+            | SettingKey::ReducedAnimations
+            | SettingKey::LeftHandedMouse
+            | SettingKey::CursorVisible,
             SettingValue::Boolean(_),
         ) => Ok(()),
         (
@@ -365,7 +374,12 @@ fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), Settings
             | SettingKey::TextScale
             | SettingKey::ScreenTimeoutSeconds
             | SettingKey::SleepTimeoutSeconds
-            | SettingKey::TimeZone,
+            | SettingKey::TimeZone
+            | SettingKey::CursorSize
+            | SettingKey::PointerSpeed
+            | SettingKey::PointerAcceleration
+            | SettingKey::ScrollSpeed
+            | SettingKey::CursorTheme,
             SettingValue::Unsigned(value),
         ) => match key {
             SettingKey::MasterVolume | SettingKey::MicrophoneVolume => {
@@ -384,6 +398,29 @@ fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), Settings
             }
             SettingKey::TimeZone => {
                 if value <= 26 {
+                    Ok(())
+                } else {
+                    Err(SettingsError::InvalidValue)
+                }
+            }
+            SettingKey::CursorSize => {
+                if (50..=200).contains(&value) {
+                    Ok(())
+                } else {
+                    Err(SettingsError::InvalidValue)
+                }
+            }
+            SettingKey::PointerSpeed
+            | SettingKey::PointerAcceleration
+            | SettingKey::ScrollSpeed => {
+                if (1..=400).contains(&value) {
+                    Ok(())
+                } else {
+                    Err(SettingsError::InvalidValue)
+                }
+            }
+            SettingKey::CursorTheme => {
+                if value <= 4 {
                     Ok(())
                 } else {
                     Err(SettingsError::InvalidValue)

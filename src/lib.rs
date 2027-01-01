@@ -7,6 +7,7 @@ pub mod memory {
 pub mod acpi;
 pub mod audio;
 pub mod cpu;
+pub mod cursor;
 pub mod desktop;
 pub mod devices;
 pub mod graphics;
@@ -14,6 +15,7 @@ pub mod hal;
 pub mod hardware;
 pub mod network;
 pub mod pci;
+pub mod peripherals;
 pub mod security;
 pub mod services;
 pub mod settings;

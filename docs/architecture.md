@@ -34,6 +34,7 @@ Limine is selected for both legacy BIOS and UEFI. The repository did not contain
 - `audio`: bounded PCM format/buffer/stream/mixer primitives, WAV PCM header parsing, device capability interfaces, gain/balance effects, account-gated recording state, sample-rate conversion, and system-sound configuration. No HDA/AC97/USB/QEMU hardware driver or codec decoder is active.
 - `network/access`: connectivity evidence evaluation, captive-session lifecycle, URL/redirect validation, zeroizing credential storage, network profiles, and proxy configuration. It does not render or submit portal pages: no browser engine or HTTP/TLS probe service exists.
 - `settings`: fixed-capacity system/user setting registry, validated typed values, import/export snapshots, change sequencing, Aero/Basic/Classic theme selection, category/classic control-panel models, and desktop shell application. Persistence is not yet backed by the storage filesystem.
+- `cursor` and `peripherals`: bounded built-in cursor rendering, CUR/SVG parsing, cursor themes/roles and pointer settings; and fixed-capacity device lifecycle/USB class identification. No USB host controller or Bluetooth/print/camera hardware driver is implemented.
 
 ## Implemented boundaries and limitations
 
