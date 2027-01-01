@@ -226,6 +226,7 @@ mod tests {
             BuildMetadata {
                 version: "0.1.0",
                 channel,
+                build_number: "test",
             },
             34,
         )
@@ -276,6 +277,7 @@ mod tests {
             BuildMetadata {
                 version: "0.1.0",
                 channel: BuildChannel::Beta,
+                build_number: "test",
             },
             0,
         )

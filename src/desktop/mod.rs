@@ -1,5 +1,6 @@
 pub mod composition;
 pub mod explorer;
+pub mod feedback;
 pub mod icons;
 pub mod shell;
 pub mod start_menu;
@@ -17,6 +18,8 @@ pub enum DesktopError {
     Graphics(crate::graphics::GraphicsError),
     Explorer(explorer::ExplorerError),
     Window(window::WindowError),
+    Feedback(crate::feedback::FeedbackError),
+    Settings(crate::settings::SettingsError),
 }
 
 impl From<crate::graphics::GraphicsError> for DesktopError {
@@ -34,5 +37,17 @@ impl From<window::WindowError> for DesktopError {
 impl From<explorer::ExplorerError> for DesktopError {
     fn from(error: explorer::ExplorerError) -> Self {
         Self::Explorer(error)
+    }
+}
+
+impl From<crate::feedback::FeedbackError> for DesktopError {
+    fn from(error: crate::feedback::FeedbackError) -> Self {
+        Self::Feedback(error)
+    }
+}
+
+impl From<crate::settings::SettingsError> for DesktopError {
+    fn from(error: crate::settings::SettingsError) -> Self {
+        Self::Settings(error)
     }
 }

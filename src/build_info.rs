@@ -21,6 +21,7 @@ impl BuildChannel {
 pub struct BuildMetadata {
     pub version: &'static str,
     pub channel: BuildChannel,
+    pub build_number: &'static str,
 }
 
 impl BuildMetadata {
@@ -35,6 +36,7 @@ impl BuildMetadata {
         Self {
             version: env!("CARGO_PKG_VERSION"),
             channel,
+            build_number: env!("NEPOS_BUILD_NUMBER"),
         }
     }
 }
@@ -46,6 +48,10 @@ mod tests {
     #[test]
     fn current_build_metadata_uses_package_version_and_channel_policy() {
         assert_eq!(BuildMetadata::current().version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            BuildMetadata::current().build_number,
+            env!("NEPOS_BUILD_NUMBER")
+        );
         let expected = match env!("NEPOS_BUILD_CHANNEL") {
             "development" => BuildChannel::Development,
             "beta" => BuildChannel::Beta,

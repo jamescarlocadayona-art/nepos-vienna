@@ -25,20 +25,21 @@ const MIN_HEIGHT: u32 = 110;
 pub struct WindowId(pub u32);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
 pub enum AppId {
-    Welcome,
-    Files,
-    Settings,
-    SystemInfo,
-    ThemeStudio,
-    PasswordVault,
-    Calculator,
-    Sudoku,
-    Vector,
-    Finance,
-    PeriodicTable,
-    HardwareDiagnostics,
-    GameCenter,
+    Welcome = 1,
+    Files = 2,
+    Settings = 3,
+    SystemInfo = 4,
+    ThemeStudio = 5,
+    PasswordVault = 6,
+    Calculator = 7,
+    Sudoku = 8,
+    Vector = 9,
+    Finance = 10,
+    PeriodicTable = 11,
+    HardwareDiagnostics = 12,
+    GameCenter = 13,
 }
 
 impl AppId {
@@ -74,6 +75,32 @@ impl AppId {
             Self::HardwareDiagnostics => "HARDWARE DIAGNOSTICS",
             Self::GameCenter => "GAME CENTER",
         }
+    }
+
+    pub const fn application_id(self) -> u32 {
+        self as u32
+    }
+
+    pub const fn application_name(self) -> &'static str {
+        match self {
+            Self::Welcome => "NepOS Welcome",
+            Self::Files => "NepOS File Explorer",
+            Self::Settings => "NepOS Settings",
+            Self::SystemInfo => "NepOS System Information",
+            Self::ThemeStudio => "NepOS Theme Studio",
+            Self::PasswordVault => "NepOS Password Vault",
+            Self::Calculator => "NepOS Calculator",
+            Self::Sudoku => "NepOS Sudoku",
+            Self::Vector => "NepOS Vector",
+            Self::Finance => "NepOS Finance",
+            Self::PeriodicTable => "NepOS Periodic Table",
+            Self::HardwareDiagnostics => "NepOS Hardware Diagnostics",
+            Self::GameCenter => "NepOS Game Center",
+        }
+    }
+
+    pub fn feedback_eligible(self) -> bool {
+        Self::ALL.contains(&self)
     }
 
     pub const fn category(self) -> &'static str {
@@ -208,6 +235,8 @@ pub struct WindowManager<'a> {
     screen_height: usize,
     drag: Option<(WindowId, i32, i32, i32, i32)>,
     resize: Option<(WindowId, i32, i32, u32, u32)>,
+    pointer_position: (i32, i32),
+    feedback_enabled: bool,
 }
 
 impl<'a> WindowManager<'a> {
@@ -245,6 +274,8 @@ impl<'a> WindowManager<'a> {
             screen_height,
             drag: None,
             resize: None,
+            pointer_position: (0, 0),
+            feedback_enabled: false,
         })
     }
 
@@ -410,6 +441,68 @@ impl<'a> WindowManager<'a> {
         self.focused
     }
 
+    pub fn set_pointer_position(&mut self, x: i32, y: i32) {
+        self.pointer_position = (x, y);
+    }
+
+    pub fn set_feedback_enabled(&mut self, enabled: bool) {
+        self.feedback_enabled = enabled;
+    }
+
+    pub fn set_settings_feedback_state(
+        &mut self,
+        id: WindowId,
+        enabled: bool,
+    ) -> Result<(), WindowError> {
+        let index = self.find_index(id).ok_or(WindowError::NotFound)?;
+        if !self.windows[index].is_some_and(|window| window.app == AppId::Settings) {
+            return Err(WindowError::NotFound);
+        }
+        let start = index * self.surface_size;
+        let mut surface = Surface::new(
+            &mut self.surface_bytes[start..start + self.surface_size],
+            self.surface_width,
+            self.surface_height,
+            self.surface_pitch,
+            self.format,
+        )?;
+        drawing::draw_rounded_rect(
+            &mut surface,
+            Rect::new(148, 103, 78, 23),
+            4,
+            if enabled {
+                Color::rgb(183, 226, 198)
+            } else {
+                Color::rgb(226, 226, 226)
+            },
+            true,
+        )?;
+        draw_text(
+            &mut surface,
+            &BasicFont,
+            if enabled { "ON" } else { "OFF" },
+            187,
+            111,
+            Color::rgb(42, 59, 70),
+            TextAlign::Center,
+        )?;
+        Ok(())
+    }
+
+    pub fn feedback_button_hit(&self, x: i32, y: i32) -> Option<WindowId> {
+        if !self.feedback_enabled {
+            return None;
+        }
+        let index = self.hit_index(x, y)?;
+        let window = self.windows[index]?;
+        if !window.app.feedback_eligible() {
+            return None;
+        }
+        let left = window.x + window.width as i32 - 104;
+        let top = window.y + 6;
+        (x >= left && x < left + 22 && y >= top && y < top + 17).then_some(window.id)
+    }
+
     pub const fn screen_width(&self) -> usize {
         self.screen_width
     }
@@ -472,6 +565,9 @@ impl<'a> WindowManager<'a> {
         let right = window.x + window.width as i32;
         let button_y = window.y + 5;
         if local_y < TITLE_HEIGHT {
+            if self.feedback_button_hit(x, y).is_some() {
+                return Ok(Some(window.id));
+            }
             if x >= right - 25 && y <= button_y + 20 {
                 self.destroy_window(window.id)?;
                 return Ok(Some(window.id));
@@ -545,6 +641,8 @@ impl<'a> WindowManager<'a> {
                 window,
                 active,
                 theme,
+                self.pointer_position,
+                self.feedback_enabled,
                 WindowSurfaceView {
                     pixels: &self.surface_bytes
                         [index * self.surface_size..(index + 1) * self.surface_size],
@@ -628,6 +726,7 @@ impl<'a> WindowManager<'a> {
                     "PERSONALIZATION",
                     "NETWORK SOUND STORAGE",
                     "CONTROL PANEL CATEGORY ICON",
+                    "WINDOW FEEDBACK",
                 ],
             ),
             AppId::SystemInfo => (
@@ -713,6 +812,8 @@ fn render_window<T: RasterTarget>(
     window: Window,
     active: bool,
     theme: &Theme,
+    pointer_position: (i32, i32),
+    feedback_enabled: bool,
     surface: WindowSurfaceView<'_>,
 ) -> Result<(), GraphicsError> {
     let rect = window.rect();
@@ -760,6 +861,15 @@ fn render_window<T: RasterTarget>(
         Color::WHITE,
         TextAlign::Left,
     )?;
+    if feedback_enabled && window.app.feedback_eligible() {
+        render_feedback_button(
+            target,
+            rect.x + rect.width as i32 - 104,
+            rect.y + 6,
+            theme,
+            pointer_position,
+        )?;
+    }
     draw_caption_button(
         target,
         rect.x + rect.width as i32 - 78,
@@ -802,6 +912,60 @@ fn render_window<T: RasterTarget>(
             grip_x + 8,
             grip_y + step * 3,
             Color::rgba(90, 128, 145, 190),
+        )?;
+    }
+    Ok(())
+}
+
+fn render_feedback_button<T: RasterTarget>(
+    target: &mut T,
+    x: i32,
+    y: i32,
+    theme: &Theme,
+    pointer: (i32, i32),
+) -> Result<(), GraphicsError> {
+    drawing::draw_rounded_rect(
+        target,
+        Rect::new(x, y, 22, 17),
+        3,
+        Color::rgba(225, 243, 250, 155),
+        true,
+    )?;
+    drawing::draw_rounded_rect(
+        target,
+        Rect::new(x + 6, y + 4, 10, 7),
+        2,
+        Color::rgba(45, 93, 119, 230),
+        false,
+    )?;
+    drawing::draw_line(
+        target,
+        x + 8,
+        y + 11,
+        x + 6,
+        y + 13,
+        Color::rgba(45, 93, 119, 230),
+    )?;
+    drawing::draw_line(
+        target,
+        x + 6,
+        y + 13,
+        x + 11,
+        y + 11,
+        Color::rgba(45, 93, 119, 230),
+    )?;
+    if pointer.0 >= x && pointer.0 < x + 22 && pointer.1 >= y && pointer.1 < y + 17 {
+        let tooltip = Rect::new(x - 70, y + 21, 88, 18);
+        drawing::draw_shadow(target, tooltip, 3, theme.shadow)?;
+        drawing::draw_rounded_rect(target, tooltip, 3, Color::rgb(245, 249, 251), true)?;
+        draw_text(
+            target,
+            &BasicFont,
+            "SEND FEEDBACK",
+            tooltip.x + 5,
+            tooltip.y + 5,
+            theme.text,
+            TextAlign::Left,
         )?;
     }
     Ok(())
@@ -867,6 +1031,23 @@ mod tests {
         assert_eq!(wm.focused(), Some(first));
         assert_eq!(wm.windows().count(), 2);
         assert_eq!(wm.window_info(first).unwrap().app, AppId::Welcome);
+    }
+
+    #[test]
+    fn feedback_title_control_is_hidden_until_enabled_and_hits_only_native_windows() {
+        let mut backing = backing();
+        let mut wm = manager(&mut backing);
+        let id = wm.create_window(AppId::Settings).unwrap();
+        let window = wm.window_info(id).unwrap();
+        let button_x = window.x + window.width as i32 - 103;
+        let button_y = window.y + 7;
+        assert_eq!(wm.feedback_button_hit(button_x, button_y), None);
+        wm.set_feedback_enabled(true);
+        assert_eq!(wm.feedback_button_hit(button_x, button_y), Some(id));
+        assert_eq!(wm.feedback_button_hit(button_x - 2, button_y), None);
+        wm.set_feedback_enabled(false);
+        assert_eq!(wm.feedback_button_hit(button_x, button_y), None);
+        assert!(AppId::ALL.iter().all(|app| app.feedback_eligible()));
     }
 
     #[test]

@@ -58,6 +58,12 @@ theme/wallpaper foundations. Login, lock-screen, multi-monitor, virtual
 desktop, dynamic display scaling, full-screen application, and persistent user
 profile behavior are not implemented.
 
+The native feedback control is restricted to NepOS-registered windows and is
+enabled by default in beta builds. Reports and drafts remain in memory for the
+current boot; screenshot capture requires explicit consent. There is no
+configured online or email backend. See [feedback-system.md](./feedback-system.md)
+for the feature boundary and limitations.
+
 The bottom-right watermark is composited between desktop icons and application
 windows. It uses package version metadata and the build channel selected by
 `NEPOS_BUILD_CHANNEL` (`development`, `beta`, `rc`, or `stable`; default

@@ -171,6 +171,7 @@ pub enum SettingKey {
     WallpaperFit,
     SpotlightEnabled,
     SpotlightInterval,
+    FeedbackEnabled,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -241,6 +242,34 @@ impl<const LIMIT: usize> SettingsManager<LIMIT> {
                 accounts.authorize(principal, Capability::ManageOwnProfile)?;
             }
         }
+        if let Some(existing) = self.entries[..self.count]
+            .iter_mut()
+            .flatten()
+            .find(|existing| existing.scope == entry.scope && existing.key == entry.key)
+        {
+            *existing = entry;
+        } else {
+            if self.count == LIMIT {
+                return Err(SettingsError::CapacityReached);
+            }
+            self.entries[self.count] = Some(entry);
+            self.count += 1;
+        }
+        self.change_sequence = self.change_sequence.saturating_add(1);
+        Ok(())
+    }
+
+    pub(crate) fn set_user_preference(
+        &mut self,
+        key: SettingKey,
+        value: SettingValue,
+    ) -> Result<(), SettingsError> {
+        validate_setting(key, value)?;
+        let entry = SettingEntry {
+            scope: SettingScope::User,
+            key,
+            value,
+        };
         if let Some(existing) = self.entries[..self.count]
             .iter_mut()
             .flatten()
@@ -401,7 +430,8 @@ fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), Settings
             | SettingKey::CameraAccess
             | SettingKey::MicrophoneAccess
             | SettingKey::NotificationAccess
-            | SettingKey::SpotlightEnabled,
+            | SettingKey::SpotlightEnabled
+            | SettingKey::FeedbackEnabled,
             SettingValue::Boolean(_),
         ) => Ok(()),
         (
@@ -564,6 +594,10 @@ mod tests {
                 SettingKey::FirmwareAutoDownload,
                 SettingValue::Boolean(false)
             ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_setting(SettingKey::FeedbackEnabled, SettingValue::Boolean(true)),
             Ok(())
         );
     }

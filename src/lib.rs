@@ -15,6 +15,7 @@ pub mod cpu;
 pub mod cursor;
 pub mod desktop;
 pub mod devices;
+pub mod feedback;
 pub mod firmware;
 pub mod graphics;
 pub mod hal;

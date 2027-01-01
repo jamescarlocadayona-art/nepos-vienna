@@ -1,4 +1,5 @@
 use crate::cursor::CursorManager;
+use crate::desktop::wallpaper::WallpaperManager;
 use crate::devices::InputEvent;
 use crate::graphics::{
     color::{Color, PixelFormat},
@@ -8,11 +9,15 @@ use crate::graphics::{
     text::draw_text,
     GraphicsError,
 };
-use crate::settings::SettingsManager;
-use crate::desktop::wallpaper::WallpaperManager;
+use crate::settings::{SettingKey, SettingScope, SettingValue, SettingsManager};
+use crate::{
+    build_info::{BuildChannel, BuildMetadata},
+    feedback::{FeedbackApplication, FeedbackContext},
+};
 
 use super::{
     explorer::{Explorer, NoStorageSource},
+    feedback::{DesktopFeedbackCenter, FeedbackAction, FeedbackDialog},
     icons::IconManager,
     input,
     start_menu::StartMenu,
@@ -42,6 +47,8 @@ pub struct DesktopShell<'a> {
     settings: SettingsManager<64>,
     wallpaper_manager: WallpaperManager<32>,
     cursor: CursorManager,
+    feedback_center: DesktopFeedbackCenter,
+    feedback_dialog: FeedbackDialog,
 }
 
 impl<'a> DesktopShell<'a> {
@@ -54,6 +61,19 @@ impl<'a> DesktopShell<'a> {
         let mut windows = WindowManager::new(surfaces, format, width, height)?;
         windows.create_window(AppId::Welcome)?;
         windows.create_window(AppId::SystemInfo)?;
+        let pointer_x = (width / 2) as i32;
+        let pointer_y = height.saturating_sub(TASKBAR_HEIGHT + 48) as i32;
+        windows.set_pointer_position(pointer_x, pointer_y);
+        let settings = SettingsManager::new();
+        let feedback_enabled = settings
+            .get(SettingScope::User, SettingKey::FeedbackEnabled)
+            .and_then(|value| match value {
+                SettingValue::Boolean(enabled) => Some(enabled),
+                _ => None,
+            })
+            .unwrap_or(BuildMetadata::current().channel == BuildChannel::Beta);
+        let feedback_center = DesktopFeedbackCenter::new(feedback_enabled);
+        windows.set_feedback_enabled(feedback_enabled);
         Ok(Self {
             windows,
             explorer: Explorer::new(),
@@ -62,8 +82,8 @@ impl<'a> DesktopShell<'a> {
             icons: IconManager::new(),
             start_menu: StartMenu::new(),
             notifications: NotificationArea::unavailable(),
-            pointer_x: (width / 2) as i32,
-            pointer_y: height.saturating_sub(TASKBAR_HEIGHT + 48) as i32,
+            pointer_x,
+            pointer_y,
             previous_buttons: 0,
             alt_down: false,
             last_icon_click: None,
@@ -71,9 +91,11 @@ impl<'a> DesktopShell<'a> {
             context_x: 0,
             context_y: 0,
             shutdown_menu_open: false,
-            settings: SettingsManager::new(),
+            settings,
             wallpaper_manager: WallpaperManager::new(),
             cursor: CursorManager::new(),
+            feedback_center,
+            feedback_dialog: FeedbackDialog::new(),
         })
     }
 
@@ -99,6 +121,33 @@ impl<'a> DesktopShell<'a> {
 
     pub fn settings_mut(&mut self) -> &mut SettingsManager<64> {
         &mut self.settings
+    }
+
+    pub fn set_feedback_enabled(&mut self, enabled: bool) -> Result<(), DesktopError> {
+        self.settings
+            .set_user_preference(SettingKey::FeedbackEnabled, SettingValue::Boolean(enabled))?;
+        self.feedback_center.set_enabled(enabled);
+        self.windows.set_feedback_enabled(enabled);
+        if !enabled {
+            self.feedback_dialog.close();
+        }
+        let settings_window = self
+            .windows
+            .windows()
+            .find(|window| window.app == AppId::Settings)
+            .map(|window| window.id);
+        if let Some(id) = settings_window {
+            self.windows.set_settings_feedback_state(id, enabled)?;
+        }
+        Ok(())
+    }
+
+    pub fn feedback_center(&self) -> &DesktopFeedbackCenter {
+        &self.feedback_center
+    }
+
+    pub fn feedback_exported_text(&self) -> Option<&str> {
+        self.feedback_dialog.exported_text()
     }
 
     pub fn wallpaper_manager(&self) -> &WallpaperManager<32> {
@@ -141,7 +190,7 @@ impl<'a> DesktopShell<'a> {
     }
 
     pub fn render<T: RasterTarget>(
-        &self,
+        &mut self,
         target: &mut T,
         clock: &str,
         date: &str,
@@ -170,6 +219,10 @@ impl<'a> DesktopShell<'a> {
         if self.shutdown_menu_open {
             self.render_shutdown_menu(target)?;
         }
+        if self.feedback_dialog.is_open() {
+            self.feedback_dialog
+                .render(target, &self.theme, &self.feedback_center)?;
+        }
         self.cursor.render(target)
     }
 
@@ -192,6 +245,8 @@ impl<'a> DesktopShell<'a> {
             .saturating_sub(delta_y as i32)
             .clamp(0, screen_height.saturating_sub(1) as i32);
         self.cursor.move_to(self.pointer_x, self.pointer_y);
+        self.windows
+            .set_pointer_position(self.pointer_x, self.pointer_y);
         let left_was_down = self.previous_buttons & 1 != 0;
         let left_is_down = buttons & 1 != 0;
         let right_was_down = self.previous_buttons & 2 != 0;
@@ -225,6 +280,13 @@ impl<'a> DesktopShell<'a> {
     }
 
     fn process_key(&mut self, code: u16, pressed: bool) -> Result<(), DesktopError> {
+        if self.feedback_dialog.is_open() {
+            if pressed {
+                let action = self.feedback_dialog.handle_key(code);
+                self.handle_feedback_action(action);
+            }
+            return Ok(());
+        }
         if code == input::KEY_LEFT_ALT || code == input::KEY_RIGHT_ALT {
             self.alt_down = pressed;
             return Ok(());
@@ -280,6 +342,17 @@ impl<'a> DesktopShell<'a> {
 
     fn left_click(&mut self) -> Result<(), DesktopError> {
         let (x, y) = (self.pointer_x, self.pointer_y);
+        if self.feedback_dialog.is_open() {
+            let action = self.feedback_dialog.pointer_down(
+                x,
+                y,
+                self.windows_screen_width(),
+                self.windows_screen_height(),
+                &self.feedback_center,
+            );
+            self.handle_feedback_action(action);
+            return Ok(());
+        }
         if self.context_open {
             if x >= self.context_x
                 && x < self.context_x + 162
@@ -363,6 +436,17 @@ impl<'a> DesktopShell<'a> {
             return Ok(());
         }
         self.last_icon_click = None;
+        if let Some(id) = self.windows.feedback_button_hit(x, y) {
+            if let Some(window) = self.windows.window_info(id) {
+                let context = FeedbackContext::new(
+                    FeedbackApplication::from_builtin(window.app),
+                    window.app.title(),
+                    BuildMetadata::current(),
+                )?;
+                self.feedback_dialog.open(context);
+            }
+            return Ok(());
+        }
         if let Some(id) = self.windows.pointer_down(x, y)? {
             if self
                 .windows
@@ -379,8 +463,56 @@ impl<'a> DesktopShell<'a> {
                     }
                 }
             }
+            if self
+                .windows
+                .window_info(id)
+                .is_some_and(|window| window.app == AppId::Settings)
+            {
+                if let Some((local_x, local_y, client_width, client_height)) =
+                    self.windows.client_coordinates(id, x, y)
+                {
+                    let surface_x = local_x * SURFACE_WIDTH / client_width;
+                    let surface_y = local_y * SURFACE_HEIGHT / client_height;
+                    if (148..226).contains(&surface_x) && (103..126).contains(&surface_y) {
+                        self.set_feedback_enabled(!self.feedback_center.enabled())
+                            .map_err(DesktopError::from)?;
+                    }
+                }
+            }
         }
         Ok(())
+    }
+
+    fn handle_feedback_action(&mut self, action: FeedbackAction) {
+        match action {
+            FeedbackAction::None => {}
+            FeedbackAction::Close => self.feedback_dialog.close(),
+            FeedbackAction::SaveDraft(draft) => {
+                let message = match self.feedback_center.save_draft(draft) {
+                    Ok(()) => "Draft saved in memory for this session.",
+                    Err(error) => error.message(),
+                };
+                self.feedback_dialog.set_status(message);
+            }
+            FeedbackAction::Submit(draft) => {
+                let message = match self.feedback_center.submit_offline(draft) {
+                    Ok(_) => "Saved locally. No online backend is configured.",
+                    Err(error) => error.message(),
+                };
+                self.feedback_dialog.set_status(message);
+            }
+            FeedbackAction::LoadDraft(index) => match self.feedback_center.remove_draft(index) {
+                Ok(draft) => self.feedback_dialog.load_draft(draft),
+                Err(error) => self.feedback_dialog.set_status(error.message()),
+            },
+            FeedbackAction::RemoveDraft(index) => {
+                let message = match self.feedback_center.remove_draft(index) {
+                    Ok(_) => "Draft removed from this session.",
+                    Err(error) => error.message(),
+                };
+                self.feedback_dialog.set_status(message);
+            }
+        }
     }
 
     fn right_click(&mut self) {
@@ -410,6 +542,10 @@ impl<'a> DesktopShell<'a> {
             return Ok(id);
         }
         let id = self.windows.create_window(app)?;
+        if app == AppId::Settings {
+            self.windows
+                .set_settings_feedback_state(id, self.feedback_center.enabled())?;
+        }
         if app == AppId::Files {
             self.render_explorer_surface(id)?;
         }
@@ -708,6 +844,81 @@ mod tests {
         let mut desktop = shell(&mut backing);
         desktop.set_wallpaper(Wallpaper::Aurora);
         assert_eq!(desktop.wallpaper, Wallpaper::Aurora);
+    }
+
+    #[test]
+    fn native_feedback_title_button_opens_modal_and_escape_cancels() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        desktop.set_feedback_enabled(true).unwrap();
+        let window = desktop
+            .window_manager()
+            .window_info(desktop.window_manager().focused().unwrap())
+            .unwrap();
+        desktop.pointer_x = window.x + window.width as i32 - 103;
+        desktop.pointer_y = window.y + 7;
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 1,
+            })
+            .unwrap();
+        assert!(desktop.feedback_dialog.is_open());
+        desktop
+            .process_event(InputEvent::Key {
+                code: input::KEY_ESCAPE,
+                pressed: true,
+            })
+            .unwrap();
+        assert!(!desktop.feedback_dialog.is_open());
+    }
+
+    #[test]
+    fn settings_feedback_preference_toggles_the_global_title_control() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        let id = desktop.launch_app(AppId::Settings).unwrap();
+        let initially_enabled = desktop.feedback_center.enabled();
+        assert_eq!(
+            initially_enabled,
+            BuildMetadata::current().channel == BuildChannel::Beta
+        );
+        let window = desktop.window_manager().window_info(id).unwrap();
+        let client_width = window.width as usize - 16;
+        let client_height = window.height as usize - TITLE_HEIGHT as usize - 13;
+        desktop.pointer_x = window.x + 8 + (184 * client_width / SURFACE_WIDTH) as i32;
+        desktop.pointer_y =
+            window.y + TITLE_HEIGHT as i32 + 5 + (114 * client_height / SURFACE_HEIGHT) as i32;
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 1,
+            })
+            .unwrap();
+        assert_eq!(desktop.feedback_center.enabled(), !initially_enabled);
+        assert_eq!(
+            desktop
+                .settings()
+                .get(SettingScope::User, SettingKey::FeedbackEnabled),
+            Some(SettingValue::Boolean(!initially_enabled))
+        );
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 0,
+            })
+            .unwrap();
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 1,
+            })
+            .unwrap();
+        assert_eq!(desktop.feedback_center.enabled(), initially_enabled);
     }
 
     #[test]
