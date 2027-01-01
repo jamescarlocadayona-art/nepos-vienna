@@ -11,13 +11,21 @@ bus-master-enable bit, legacy interrupt line/pin, and MSI/MSI-X capability-list
 entries. It does not size or reserve BARs, map registers, configure interrupts,
 or establish that DMA is safe to use.
 
+VirtIO PCI vendor capabilities are now parsed read-only, with bounds checks for
+the capability chain and each region descriptor. A contiguous page-aligned DMA
+allocator reserves zeroed usable physical memory below a caller-provided
+address ceiling and exposes its HHDM CPU pointer and device physical address.
+These are shared foundations only: BAR sizing and uncached MMIO mapping,
+VirtIO feature negotiation/queues, IOMMU support, and controller-backed I/O
+remain unimplemented.
+
 The block-device API and bounded registry can issue sector reads/writes through
 an injected `BlockDevice`, validate block-aligned buffers and LBA ranges,
 expose identified capacity, reject writes for read-only registrations, flush,
 and record removal. Tests exercise these rules against in-memory mock devices;
 they do not demonstrate hardware block I/O. There is no AHCI, NVMe, USB Mass
-Storage, or VirtIO block driver, DMA mapping layer, interrupt handler, BAR
-mapping, controller reset, or hardware I/O timeout implementation.
+Storage, or VirtIO block driver, interrupt handler, BAR mapping, controller
+reset, or hardware I/O timeout implementation.
 
 Partition parsing supports primary MBR entries and primary GPT entry tables.
 Bounded parser variants validate partition extents against a supplied device

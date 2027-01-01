@@ -25,6 +25,9 @@ pub enum PciError {
     InvalidRegisterOffset,
     InvalidBar,
     InvalidCapabilityList,
+    InvalidVirtioCapabilityLength,
+    InvalidVirtioRegion,
+    DuplicateVirtioRegion,
     UnsupportedSegment,
     MmioAccessFailed,
 }
@@ -55,6 +58,105 @@ pub struct PciCapabilities {
     pub interrupt_pin: Option<u8>,
     pub msi: bool,
     pub msix: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VirtioPciRegion {
+    pub bar: u8,
+    pub offset: u32,
+    pub length: u32,
+    pub notify_multiplier: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct VirtioPciCapabilities {
+    pub common: Option<VirtioPciRegion>,
+    pub notify: Option<VirtioPciRegion>,
+    pub isr: Option<VirtioPciRegion>,
+    pub device: Option<VirtioPciRegion>,
+    pub pci_config: Option<VirtioPciRegion>,
+}
+
+pub fn read_virtio_pci_capabilities<A: ConfigAccess>(
+    access: &mut A,
+    device: &PciDevice,
+) -> Result<Option<VirtioPciCapabilities>, PciError> {
+    let command_status = access.read_u32(device.address, 0x04)?;
+    if (command_status >> 16) & (1 << 4) == 0 {
+        return Ok(None);
+    }
+    if device.header_type & 0x7f != 0 {
+        return Err(PciError::InvalidCapabilityList);
+    }
+
+    let mut pointer = access.read_u32(device.address, 0x34)? as u8;
+    let mut visited = [false; 256];
+    let mut result = VirtioPciCapabilities::default();
+    let mut found = false;
+    for _ in 0..48 {
+        if pointer == 0 {
+            return Ok(found.then_some(result));
+        }
+        if !(0x40..=0xfc).contains(&pointer) || pointer % 4 != 0 || visited[pointer as usize] {
+            return Err(PciError::InvalidCapabilityList);
+        }
+        visited[pointer as usize] = true;
+        let header = access.read_u32(device.address, pointer as u16)?;
+        let next = (header >> 8) as u8;
+        if header as u8 == 0x09 {
+            let capability_length = ((header >> 16) & 0xff) as u8;
+            let region_kind = (header >> 24) as u8;
+            if capability_length < 16
+                || (pointer as u16)
+                    .checked_add(capability_length as u16)
+                    .is_none_or(|end| end > 0x100)
+            {
+                return Err(PciError::InvalidVirtioCapabilityLength);
+            }
+            if (1..=5).contains(&region_kind) {
+                let bar = access.read_u32(device.address, pointer as u16 + 4)? as u8;
+                let offset = access.read_u32(device.address, pointer as u16 + 8)?;
+                let length = access.read_u32(device.address, pointer as u16 + 12)?;
+                if bar >= 6
+                    || (length == 0 && region_kind != 5)
+                    || offset.checked_add(length).is_none()
+                {
+                    return Err(PciError::InvalidVirtioRegion);
+                }
+                if region_kind == 2 && capability_length < 20 {
+                    return Err(PciError::InvalidVirtioCapabilityLength);
+                }
+                let notify_multiplier = if region_kind == 2 {
+                    Some(access.read_u32(device.address, pointer as u16 + 16)?)
+                } else {
+                    None
+                };
+                let region = VirtioPciRegion {
+                    bar,
+                    offset,
+                    length,
+                    notify_multiplier,
+                };
+                let slot = match region_kind {
+                    1 => &mut result.common,
+                    2 => &mut result.notify,
+                    3 => &mut result.isr,
+                    4 => &mut result.device,
+                    5 => &mut result.pci_config,
+                    _ => unreachable!(),
+                };
+                if slot.replace(region).is_some() {
+                    return Err(PciError::DuplicateVirtioRegion);
+                }
+                found = true;
+            }
+        }
+        pointer = next;
+    }
+    if pointer != 0 {
+        return Err(PciError::InvalidCapabilityList);
+    }
+    Ok(found.then_some(result))
 }
 
 pub fn read_bar<A: ConfigAccess>(
@@ -255,6 +357,105 @@ mod tests {
         assert_eq!(found[0].unwrap().subclass, 0);
         assert_eq!(found[0].unwrap().programming_interface, 0);
         assert_eq!(found[0].unwrap().device_id, 0x5678);
+    }
+
+    struct VirtioCapabilityConfig {
+        registers: [u32; 64],
+    }
+
+    impl VirtioCapabilityConfig {
+        fn valid() -> Self {
+            let mut config = Self { registers: [0; 64] };
+            config.registers[0x04 / 4] = 1 << 20;
+            config.registers[0x34 / 4] = 0x40;
+            config.registers[0x40 / 4] = 0x09 | (0x50 << 8) | (16 << 16) | (1 << 24);
+            config.registers[0x44 / 4] = 0;
+            config.registers[0x48 / 4] = 0x1000;
+            config.registers[0x4c / 4] = 0x100;
+            config.registers[0x50 / 4] = 0x09 | (0x64 << 8) | (20 << 16) | (2 << 24);
+            config.registers[0x54 / 4] = 0;
+            config.registers[0x58 / 4] = 0x2000;
+            config.registers[0x5c / 4] = 0x100;
+            config.registers[0x60 / 4] = 4;
+            config.registers[0x64 / 4] = 0x09 | (20 << 16) | (5 << 24);
+            config.registers[0x68 / 4] = 0;
+            config.registers[0x6c / 4] = 0;
+            config
+        }
+    }
+
+    impl ConfigAccess for VirtioCapabilityConfig {
+        fn read_u32(&mut self, _address: PciAddress, offset: u16) -> Result<u32, PciError> {
+            self.registers
+                .get(offset as usize / 4)
+                .copied()
+                .ok_or(PciError::InvalidRegisterOffset)
+        }
+    }
+
+    #[test]
+    fn reads_modern_virtio_common_and_notify_regions() {
+        let mut config = VirtioCapabilityConfig::valid();
+        let device = PciDevice {
+            address: PciAddress {
+                segment: 0,
+                bus: 0,
+                device: 1,
+                function: 0,
+            },
+            vendor_id: 0x1af4,
+            device_id: 0x1042,
+            class_code: 1,
+            subclass: 0x80,
+            programming_interface: 0,
+            revision: 0,
+            header_type: 0,
+        };
+        let capabilities = read_virtio_pci_capabilities(&mut config, &device)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            capabilities.common,
+            Some(VirtioPciRegion {
+                bar: 0,
+                offset: 0x1000,
+                length: 0x100,
+                notify_multiplier: None,
+            })
+        );
+        assert_eq!(
+            capabilities
+                .notify
+                .and_then(|region| region.notify_multiplier),
+            Some(4)
+        );
+        assert_eq!(capabilities.notify.unwrap().offset, 0x2000);
+        assert_eq!(capabilities.pci_config.unwrap().length, 0);
+    }
+
+    #[test]
+    fn rejects_malformed_virtio_capability_ranges() {
+        let mut config = VirtioCapabilityConfig::valid();
+        config.registers[0x48 / 4] = u32::MAX;
+        let device = PciDevice {
+            address: PciAddress {
+                segment: 0,
+                bus: 0,
+                device: 1,
+                function: 0,
+            },
+            vendor_id: 0x1af4,
+            device_id: 0x1042,
+            class_code: 1,
+            subclass: 0x80,
+            programming_interface: 0,
+            revision: 0,
+            header_type: 0,
+        };
+        assert_eq!(
+            read_virtio_pci_capabilities(&mut config, &device),
+            Err(PciError::InvalidVirtioRegion)
+        );
     }
 
     struct ProbeConfig {

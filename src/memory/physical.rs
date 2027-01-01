@@ -107,6 +107,84 @@ pub fn allocate_frame() -> Option<u64> {
     None
 }
 
+pub fn allocate_contiguous_frames(
+    frame_count: usize,
+    alignment_bytes: u64,
+    max_address_exclusive: u64,
+) -> Option<u64> {
+    if frame_count == 0 || !alignment_bytes.is_power_of_two() || max_address_exclusive == 0 {
+        return None;
+    }
+    let alignment = alignment_bytes.max(PAGE_SIZE);
+    let length = u64::try_from(frame_count).ok()?.checked_mul(PAGE_SIZE)?;
+    let _guard = LockGuard::acquire();
+    // SAFETY: The allocator lock serializes edits to the free-range table.
+    unsafe {
+        let regions = &mut *core::ptr::addr_of_mut!(FREE_REGIONS);
+        let count = &mut *core::ptr::addr_of_mut!(FREE_REGION_COUNT);
+        allocate_from_free_regions(regions, count, length, alignment, max_address_exclusive)
+    }
+}
+
+fn allocate_from_free_regions(
+    regions: &mut [Region],
+    count: &mut usize,
+    length: u64,
+    alignment: u64,
+    max_address_exclusive: u64,
+) -> Option<u64> {
+    if length == 0
+        || !alignment.is_power_of_two()
+        || alignment < PAGE_SIZE
+        || max_address_exclusive == 0
+    {
+        return None;
+    }
+    for index in 0..*count {
+        let region = regions[index];
+        let Some(rounded_start) = region.start.checked_add(alignment - 1) else {
+            continue;
+        };
+        let start = rounded_start & !(alignment - 1);
+        let Some(end) = start.checked_add(length) else {
+            continue;
+        };
+        if end > region.end || end > max_address_exclusive {
+            continue;
+        }
+        let prefix = start - region.start;
+        let suffix = region.end - end;
+        if prefix != 0 && suffix != 0 {
+            if *count == regions.len() {
+                continue;
+            }
+            for move_index in (index + 1..=*count).rev() {
+                regions[move_index] = regions[move_index - 1];
+            }
+            regions[index] = Region {
+                start: region.start,
+                end: start,
+            };
+            regions[index + 1] = Region {
+                start: end,
+                end: region.end,
+            };
+            *count += 1;
+        } else if prefix != 0 {
+            regions[index].end = start;
+        } else if suffix != 0 {
+            regions[index].start = end;
+        } else {
+            for move_index in index..*count - 1 {
+                regions[move_index] = regions[move_index + 1];
+            }
+            *count -= 1;
+        }
+        return Some(start);
+    }
+    None
+}
+
 pub fn free_frame(frame: u64) -> Result<(), &'static str> {
     if frame % PAGE_SIZE != 0 {
         return Err("physical frame address is not page-aligned");
@@ -170,4 +248,47 @@ pub fn free_frame(frame: u64) -> Result<(), &'static str> {
         *core::ptr::addr_of_mut!(FREE_REGION_COUNT) += 1;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allocates_aligned_contiguous_ranges_and_splits_free_regions() {
+        let mut regions = [EMPTY_REGION; 4];
+        regions[0] = Region {
+            start: 0x1000,
+            end: 0x9000,
+        };
+        let mut count = 1;
+        assert_eq!(
+            allocate_from_free_regions(&mut regions, &mut count, 0x2000, 0x4000, 0x9000),
+            Some(0x4000)
+        );
+        assert_eq!(count, 2);
+        assert_eq!(regions[0].start, 0x1000);
+        assert_eq!(regions[0].end, 0x4000);
+        assert_eq!(regions[1].start, 0x6000);
+        assert_eq!(regions[1].end, 0x9000);
+    }
+
+    #[test]
+    fn contiguous_allocator_rejects_bad_alignment_and_address_limits() {
+        let mut regions = [EMPTY_REGION; 2];
+        regions[0] = Region {
+            start: 0x1000,
+            end: 0x9000,
+        };
+        let mut count = 1;
+        assert_eq!(
+            allocate_from_free_regions(&mut regions, &mut count, 0x2000, 0x3000, 0x9000),
+            None
+        );
+        assert_eq!(
+            allocate_from_free_regions(&mut regions, &mut count, 0x2000, 0x4000, 0x5000),
+            None
+        );
+        assert_eq!(count, 1);
+    }
 }

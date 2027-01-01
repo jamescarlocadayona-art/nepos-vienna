@@ -18,7 +18,11 @@ reservation, initialization, and shutdown mechanisms. The existing
 `GraphicsAccelerator` display-output contract is the current 2D acceleration
 extension point. A concrete driver must bind through the HAL, validate and own
 its device resources, and implement real operations before advertising
-acceleration. No hardware implementation of that contract exists yet. No
+acceleration. A shared contiguous DMA buffer primitive is available for future
+device drivers, but it does not yet provide BAR mapping, IOMMU isolation,
+device-specific DMA ownership, or a GPU resource manager. Tumacas must reuse
+the shared PCI and memory interfaces rather than add a competing DMA allocator.
+No hardware implementation of that contract exists yet. No
 2D/3D hardware acceleration, GPU memory management, interrupt handling, mode
 switching, VSync, Vulkan, OpenGL, or DirectX support is implemented by this
 foundation.

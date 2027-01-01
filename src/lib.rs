@@ -2,6 +2,7 @@
 
 pub mod memory {
     pub mod heap;
+    pub mod physical;
 }
 
 pub mod acpi;

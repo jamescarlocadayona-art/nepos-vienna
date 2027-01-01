@@ -11,6 +11,7 @@ const USER: u64 = 1 << 2;
 const NO_EXECUTE: u64 = 1 << 63;
 
 static mut HHDM_OFFSET: u64 = 0;
+static HHDM_SET: AtomicBool = AtomicBool::new(false);
 static NX_ENABLED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -34,7 +35,31 @@ pub fn set_hhdm(offset: u64) -> Result<(), MapError> {
     }
     // SAFETY: Called once during single-core early initialization.
     unsafe { HHDM_OFFSET = offset };
+    HHDM_SET.store(true, Ordering::Release);
     Ok(())
+}
+
+pub fn hhdm_address(physical_address: u64, length: usize) -> Result<u64, MapError> {
+    if length == 0 || !HHDM_SET.load(Ordering::Acquire) {
+        return Err(MapError::InvalidHhdm);
+    }
+    let physical_end = physical_address
+        .checked_add(u64::try_from(length - 1).map_err(|_| MapError::InvalidHhdm)?)
+        .ok_or(MapError::InvalidHhdm)?;
+    if physical_end >> 52 != 0 {
+        return Err(MapError::PhysicalAddressTooHigh);
+    }
+    let offset = unsafe { HHDM_OFFSET };
+    let virtual_address = offset
+        .checked_add(physical_address)
+        .ok_or(MapError::InvalidHhdm)?;
+    let virtual_end = offset
+        .checked_add(physical_end)
+        .ok_or(MapError::InvalidHhdm)?;
+    if !is_canonical(virtual_address) || !is_canonical(virtual_end) {
+        return Err(MapError::InvalidHhdm);
+    }
+    Ok(virtual_address)
 }
 
 pub fn set_nx_enabled(enabled: bool) {

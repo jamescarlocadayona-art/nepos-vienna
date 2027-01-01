@@ -342,6 +342,61 @@ fn report_pci() {
                 error
             ),
         }
+        if controller.kind == StorageControllerKind::VirtioBlock {
+            match pci::read_virtio_pci_capabilities(&mut access, &device) {
+                Ok(Some(regions)) => {
+                    kprintln!(
+                        "VirtIO PCI regions: common={:?}, notify={:?}, ISR={:?}, device={:?}, PCI-config={:?}; discovery only, no BAR mapped or driver initialized",
+                        regions.common,
+                        regions.notify,
+                        regions.isr,
+                        regions.device,
+                        regions.pci_config
+                    );
+                }
+                Ok(None) => kprintln!(
+                    "VirtIO PCI: no modern vendor capabilities found; no transport initialized"
+                ),
+                Err(error) => {
+                    kprintln!("VirtIO PCI capability discovery failed: {:?}", error);
+                    report_raw_virtio_capabilities(&mut access, &device);
+                }
+            }
+        }
+    }
+
+    fn report_raw_virtio_capabilities(
+        access: &mut impl pci::ConfigAccess,
+        device: &pci::PciDevice,
+    ) {
+        let Ok(mut pointer) = access
+            .read_u32(device.address, 0x34)
+            .map(|value| value as u8)
+        else {
+            return;
+        };
+        for _ in 0..48 {
+            if pointer == 0 || !(0x40..=0xfc).contains(&pointer) || pointer % 4 != 0 {
+                break;
+            }
+            let Ok(header) = access.read_u32(device.address, pointer as u16) else {
+                break;
+            };
+            if header as u8 == 0x09 {
+                let dword1 = access.read_u32(device.address, pointer as u16 + 4);
+                let dword2 = access.read_u32(device.address, pointer as u16 + 8);
+                let dword3 = access.read_u32(device.address, pointer as u16 + 12);
+                kprintln!(
+                    "VirtIO PCI cap @{:02x}: header={:08x}, region={:?}/{:?}/{:?}",
+                    pointer,
+                    header,
+                    dword1,
+                    dword2,
+                    dword3
+                );
+            }
+            pointer = (header >> 8) as u8;
+        }
     }
     if storage_inventory_full {
         kprintln!("storage: controller inventory is full; additional devices may not be listed");
