@@ -5,6 +5,7 @@ pub mod memory {
 }
 
 pub mod acpi;
+pub mod applications;
 pub mod audio;
 pub mod cpu;
 pub mod cursor;
