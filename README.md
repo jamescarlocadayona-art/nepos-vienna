@@ -74,3 +74,20 @@ The repository now includes bounded in-memory security infrastructure: centraliz
 - Kernel installation, protected memory regions, process isolation, and reboot coordination require future NepOS platform/service integration.
 
 See `docs/architecture.md` for subsystem boundaries and current limitations.
+The Bash terminal integration foundation and font/TrueType status are documented
+in [`docs/bash-and-typography.md`](./docs/bash-and-typography.md), including
+explicit runtime limitations and font licenses.
+
+## Legal information
+
+Offline legal documents are available in the repository:
+
+- [Software License](./LICENSE)
+- [EULA](./docs/legal/EULA.md)
+- [Terms of Use](./docs/legal/TERMS.md)
+- [Privacy Policy](./docs/legal/PRIVACY.md)
+- [Third-Party Licenses](./THIRD_PARTY_LICENSES.md)
+
+The project owner and copyright holder remain to be verified before public
+release. The implementation also exposes a bounded offline document catalog
+for Settings/About/system-information integration in `src/legal.rs`.

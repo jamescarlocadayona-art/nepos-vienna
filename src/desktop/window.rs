@@ -3,7 +3,7 @@ use crate::graphics::{
     drawing::{self, Rect, TextAlign},
     font::BasicFont,
     surface::{RasterTarget, Surface},
-    text::draw_text,
+    text::{draw_text, Font},
     GraphicsError,
 };
 
@@ -40,10 +40,11 @@ pub enum AppId {
     PeriodicTable = 11,
     HardwareDiagnostics = 12,
     GameCenter = 13,
+    Terminal = 14,
 }
 
 impl AppId {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Welcome,
         Self::Files,
         Self::Settings,
@@ -57,6 +58,7 @@ impl AppId {
         Self::PeriodicTable,
         Self::HardwareDiagnostics,
         Self::GameCenter,
+        Self::Terminal,
     ];
 
     pub const fn title(self) -> &'static str {
@@ -74,6 +76,7 @@ impl AppId {
             Self::PeriodicTable => "PERIODIC TABLE",
             Self::HardwareDiagnostics => "HARDWARE DIAGNOSTICS",
             Self::GameCenter => "GAME CENTER",
+            Self::Terminal => "NEPOS TERMINAL",
         }
     }
 
@@ -96,6 +99,7 @@ impl AppId {
             Self::PeriodicTable => "NepOS Periodic Table",
             Self::HardwareDiagnostics => "NepOS Hardware Diagnostics",
             Self::GameCenter => "NepOS Game Center",
+            Self::Terminal => "NepOS Terminal",
         }
     }
 
@@ -118,6 +122,7 @@ impl AppId {
             Self::PeriodicTable => "EDUCATION",
             Self::HardwareDiagnostics => "HARDWARE",
             Self::GameCenter => "GAMES",
+            Self::Terminal => "DEVELOPMENT",
         }
     }
 
@@ -136,6 +141,7 @@ impl AppId {
             Self::PeriodicTable => "assets/icons/nepos-database.svg",
             Self::HardwareDiagnostics => "assets/icons/nepos-task-manager.svg",
             Self::GameCenter => "assets/icons/nepos-media-player.svg",
+            Self::Terminal => "assets/icons/nepos-terminal.svg",
         }
     }
 }
@@ -280,6 +286,14 @@ impl<'a> WindowManager<'a> {
     }
 
     pub fn create_window(&mut self, app: AppId) -> Result<WindowId, WindowError> {
+        self.create_window_with_font(app, &BasicFont)
+    }
+
+    pub fn create_window_with_font<F: Font>(
+        &mut self,
+        app: AppId,
+        font: &F,
+    ) -> Result<WindowId, WindowError> {
         let index = self
             .windows
             .iter()
@@ -304,7 +318,7 @@ impl<'a> WindowManager<'a> {
             width,
             height,
         );
-        self.paint_app_surface(index, app)?;
+        self.paint_app_surface(index, app, font)?;
         self.windows[index] = Some(Window {
             id,
             app,
@@ -454,6 +468,15 @@ impl<'a> WindowManager<'a> {
         id: WindowId,
         enabled: bool,
     ) -> Result<(), WindowError> {
+        self.set_settings_feedback_state_with_font(id, enabled, &BasicFont)
+    }
+
+    pub fn set_settings_feedback_state_with_font<F: Font>(
+        &mut self,
+        id: WindowId,
+        enabled: bool,
+        font: &F,
+    ) -> Result<(), WindowError> {
         let index = self.find_index(id).ok_or(WindowError::NotFound)?;
         if !self.windows[index].is_some_and(|window| window.app == AppId::Settings) {
             return Err(WindowError::NotFound);
@@ -479,13 +502,39 @@ impl<'a> WindowManager<'a> {
         )?;
         draw_text(
             &mut surface,
-            &BasicFont,
+            font,
             if enabled { "ON" } else { "OFF" },
             187,
             111,
             Color::rgb(42, 59, 70),
             TextAlign::Center,
         )?;
+        Ok(())
+    }
+
+    pub fn set_settings_typography_state<F: Font>(
+        &mut self,
+        id: WindowId,
+        font: &F,
+        family: &str,
+        scale: u16,
+        weight: &str,
+        feedback_enabled: bool,
+    ) -> Result<(), WindowError> {
+        let index = self.find_index(id).ok_or(WindowError::NotFound)?;
+        if !self.windows[index].is_some_and(|window| window.app == AppId::Settings) {
+            return Err(WindowError::NotFound);
+        }
+        let start = index * self.surface_size;
+        let mut surface = Surface::new(
+            &mut self.surface_bytes[start..start + self.surface_size],
+            self.surface_width,
+            self.surface_height,
+            self.surface_pitch,
+            self.format,
+        )?;
+        paint_settings_surface(&mut surface, font, family, scale, weight)?;
+        draw_settings_feedback_button(&mut surface, font, feedback_enabled)?;
         Ok(())
     }
 
@@ -627,6 +676,15 @@ impl<'a> WindowManager<'a> {
         target: &mut T,
         theme: &Theme,
     ) -> Result<(), GraphicsError> {
+        self.render_with_font(target, theme, &BasicFont)
+    }
+
+    pub fn render_with_font<T: RasterTarget, F: Font>(
+        &self,
+        target: &mut T,
+        theme: &Theme,
+        font: &F,
+    ) -> Result<(), GraphicsError> {
         for position in 0..self.stack_len {
             let index = self.stack[position];
             let Some(window) = self.windows[index] else {
@@ -643,6 +701,7 @@ impl<'a> WindowManager<'a> {
                 theme,
                 self.pointer_position,
                 self.feedback_enabled,
+                font,
                 WindowSurfaceView {
                     pixels: &self.surface_bytes
                         [index * self.surface_size..(index + 1) * self.surface_size],
@@ -652,6 +711,16 @@ impl<'a> WindowManager<'a> {
                     format: self.format,
                 },
             )?;
+        }
+        Ok(())
+    }
+
+    pub fn refresh_app_surfaces<F: Font>(&mut self, font: &F) -> Result<(), WindowError> {
+        for index in 0..MAX_WINDOWS {
+            let Some(window) = self.windows[index] else {
+                continue;
+            };
+            self.paint_app_surface(index, window.app, font)?;
         }
         Ok(())
     }
@@ -699,7 +768,12 @@ impl<'a> WindowManager<'a> {
         ))
     }
 
-    fn paint_app_surface(&mut self, index: usize, app: AppId) -> Result<(), WindowError> {
+    fn paint_app_surface<F: Font>(
+        &mut self,
+        index: usize,
+        app: AppId,
+        font: &F,
+    ) -> Result<(), WindowError> {
         let start = index * self.surface_size;
         let mut surface = Surface::new(
             &mut self.surface_bytes[start..start + self.surface_size],
@@ -710,7 +784,34 @@ impl<'a> WindowManager<'a> {
         )?;
         drawing::clear(&mut surface, Color::rgb(240, 246, 249))?;
         if app == AppId::Files {
-            Explorer::new().render(&mut surface, &NoStorageSource)?;
+            Explorer::new().render(&mut surface, &NoStorageSource, font)?;
+            return Ok(());
+        }
+        if app == AppId::Terminal {
+            drawing::clear(&mut surface, Color::rgb(20, 27, 35))?;
+            draw_text(
+                &mut surface,
+                font,
+                "BASH RUNTIME UNAVAILABLE",
+                8,
+                12,
+                Color::rgb(255, 190, 115),
+                TextAlign::Left,
+            )?;
+            draw_text(
+                &mut surface,
+                font,
+                "OPEN TERMINAL FOR DETAILS",
+                8,
+                30,
+                Color::WHITE,
+                TextAlign::Left,
+            )?;
+            return Ok(());
+        }
+        if app == AppId::Settings {
+            paint_settings_surface(&mut surface, font, "AUTO", 100, "REGULAR")?;
+            draw_settings_feedback_button(&mut surface, font, self.feedback_enabled)?;
             return Ok(());
         }
         let (heading, lines): (&str, &[&str]) = match app {
@@ -741,7 +842,7 @@ impl<'a> WindowManager<'a> {
         };
         draw_text(
             &mut surface,
-            &BasicFont,
+            font,
             heading,
             12,
             12,
@@ -756,7 +857,7 @@ impl<'a> WindowManager<'a> {
         for (row, line) in lines.iter().enumerate() {
             draw_text(
                 &mut surface,
-                &BasicFont,
+                font,
                 line,
                 12,
                 42 + row as i32 * 17,
@@ -791,6 +892,126 @@ impl<'a> WindowManager<'a> {
     }
 }
 
+fn paint_settings_surface<F: Font>(
+    surface: &mut Surface<'_>,
+    font: &F,
+    family: &str,
+    scale: u16,
+    weight: &str,
+) -> Result<(), GraphicsError> {
+    drawing::clear(surface, Color::rgb(240, 246, 249))?;
+    draw_text(
+        surface,
+        font,
+        "SYSTEM SETTINGS",
+        12,
+        12,
+        Color::rgb(26, 94, 121),
+        TextAlign::Left,
+    )?;
+    drawing::fill_rect(
+        surface,
+        Rect::new(12, 27, (SURFACE_WIDTH - 24) as u32, 1),
+        Color::rgb(135, 186, 203),
+    )?;
+    for (label, value, y) in [
+        ("FONT FAMILY", family, 40),
+        ("TEXT SCALE", "", 58),
+        ("FONT WEIGHT", weight, 76),
+    ] {
+        draw_text(
+            surface,
+            font,
+            label,
+            12,
+            y,
+            Color::rgb(42, 59, 70),
+            TextAlign::Left,
+        )?;
+        let value = if label == "TEXT SCALE" {
+            if scale == 100 {
+                "100%"
+            } else {
+                match scale {
+                    80 => "80%",
+                    90 => "90%",
+                    110 => "110%",
+                    120 => "120%",
+                    130 => "120%",
+                    140 => "120%",
+                    150 => "120%",
+                    _ => "100%",
+                }
+            }
+        } else {
+            value
+        };
+        draw_text(
+            surface,
+            font,
+            value,
+            132,
+            y,
+            Color::rgb(42, 59, 70),
+            TextAlign::Left,
+        )?;
+    }
+    draw_text(
+        surface,
+        font,
+        "PREVIEW: Aa 0123",
+        12,
+        94,
+        Color::rgb(26, 94, 121),
+        TextAlign::Left,
+    )?;
+    draw_text(
+        surface,
+        font,
+        "RESTORE DEFAULTS",
+        12,
+        112,
+        Color::rgb(42, 59, 70),
+        TextAlign::Left,
+    )?;
+    draw_text(
+        surface,
+        font,
+        "FEEDBACK",
+        12,
+        124,
+        Color::rgb(42, 59, 70),
+        TextAlign::Left,
+    )
+}
+
+fn draw_settings_feedback_button<F: Font>(
+    surface: &mut Surface<'_>,
+    font: &F,
+    enabled: bool,
+) -> Result<(), GraphicsError> {
+    drawing::draw_rounded_rect(
+        surface,
+        Rect::new(148, 103, 78, 23),
+        4,
+        if enabled {
+            Color::rgb(183, 226, 198)
+        } else {
+            Color::rgb(226, 226, 226)
+        },
+        true,
+    )?;
+    draw_text(
+        surface,
+        font,
+        if enabled { "ON" } else { "OFF" },
+        187,
+        111,
+        Color::rgb(42, 59, 70),
+        TextAlign::Center,
+    )
+}
+
 trait StackRemove {
     fn retain_prefix_remove(&mut self, len: &mut usize, index: usize);
 }
@@ -814,6 +1035,7 @@ fn render_window<T: RasterTarget>(
     theme: &Theme,
     pointer_position: (i32, i32),
     feedback_enabled: bool,
+    font: &impl Font,
     surface: WindowSurfaceView<'_>,
 ) -> Result<(), GraphicsError> {
     let rect = window.rect();
@@ -854,7 +1076,7 @@ fn render_window<T: RasterTarget>(
     )?;
     draw_text(
         target,
-        &BasicFont,
+        font,
         window.app.title(),
         rect.x + 12,
         rect.y + 11,
@@ -868,6 +1090,7 @@ fn render_window<T: RasterTarget>(
             rect.y + 6,
             theme,
             pointer_position,
+            font,
         )?;
     }
     draw_caption_button(
@@ -877,6 +1100,7 @@ fn render_window<T: RasterTarget>(
         "-",
         theme,
         false,
+        font,
     )?;
     draw_caption_button(
         target,
@@ -885,6 +1109,7 @@ fn render_window<T: RasterTarget>(
         "O",
         theme,
         false,
+        font,
     )?;
     draw_caption_button(
         target,
@@ -893,6 +1118,7 @@ fn render_window<T: RasterTarget>(
         "X",
         theme,
         true,
+        font,
     )?;
 
     let client = Rect::new(
@@ -923,6 +1149,7 @@ fn render_feedback_button<T: RasterTarget>(
     y: i32,
     theme: &Theme,
     pointer: (i32, i32),
+    font: &impl Font,
 ) -> Result<(), GraphicsError> {
     drawing::draw_rounded_rect(
         target,
@@ -960,7 +1187,7 @@ fn render_feedback_button<T: RasterTarget>(
         drawing::draw_rounded_rect(target, tooltip, 3, Color::rgb(245, 249, 251), true)?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             "SEND FEEDBACK",
             tooltip.x + 5,
             tooltip.y + 5,
@@ -978,6 +1205,7 @@ fn draw_caption_button<T: RasterTarget>(
     label: &str,
     theme: &Theme,
     close: bool,
+    font: &impl Font,
 ) -> Result<(), GraphicsError> {
     drawing::draw_rounded_rect(
         target,
@@ -992,7 +1220,7 @@ fn draw_caption_button<T: RasterTarget>(
     )?;
     draw_text(
         target,
-        &BasicFont,
+        font,
         label,
         x + 11,
         y + 5,

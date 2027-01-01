@@ -89,6 +89,12 @@ impl MmioWindow {
         Ok(unsafe { core::ptr::read_volatile(pointer.cast::<u32>()) })
     }
 
+    pub fn read_u64(&self, offset: usize) -> Result<u64, HalError> {
+        let pointer = self.access_pointer(offset, core::mem::size_of::<u64>(), 8)?;
+        // SAFETY: Construction requires an aligned, live MMIO range.
+        Ok(unsafe { core::ptr::read_volatile(pointer.cast::<u64>()) })
+    }
+
     pub fn read_u16(&self, offset: usize) -> Result<u16, HalError> {
         let pointer = self.access_pointer(offset, core::mem::size_of::<u16>(), 2)?;
         // SAFETY: The checked range is aligned and volatile access is required for device registers.
@@ -114,6 +120,13 @@ impl MmioWindow {
         // SAFETY: Construction requires a mapped device range and access_pointer checks bounds
         // and alignment. Volatile access is required for device registers.
         unsafe { core::ptr::write_volatile(pointer.cast::<u32>(), value) };
+        Ok(())
+    }
+
+    pub fn write_u64(&mut self, offset: usize, value: u64) -> Result<(), HalError> {
+        let pointer = self.access_pointer(offset, core::mem::size_of::<u64>(), 8)?;
+        // SAFETY: Construction requires an aligned, live MMIO range.
+        unsafe { core::ptr::write_volatile(pointer.cast::<u64>(), value) };
         Ok(())
     }
 

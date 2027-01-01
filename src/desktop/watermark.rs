@@ -1,7 +1,12 @@
 use crate::{
     build_info::{BuildChannel, BuildMetadata},
     graphics::{
-        color::Color, drawing, font::BasicFont, surface::RasterTarget, text::Font, GraphicsError,
+        color::Color,
+        drawing::{self, TextAlign},
+        font_manager::FontManager,
+        surface::RasterTarget,
+        text::{draw_text_at_size, measure_text_at_size, Font},
+        GraphicsError,
     },
 };
 
@@ -19,6 +24,7 @@ impl BetaWatermark {
         target: &mut T,
         metadata: BuildMetadata,
         reserved_bottom: usize,
+        font: &FontManager<'_>,
     ) -> Result<(), GraphicsError> {
         if metadata.channel == BuildChannel::Stable || target.width() == 0 || target.height() == 0 {
             return Ok(());
@@ -26,13 +32,14 @@ impl BetaWatermark {
         let Some(channel) = metadata.channel.display_name() else {
             return Ok(());
         };
-        let font = BasicFont;
         let scale = (target.height().min(target.width()) / 360).clamp(1, 3) as i32;
         let margin = 12i32.saturating_mul(scale);
         let available_width = target.width().min(i32::MAX as usize) as i32;
         let available_height = target.height().min(i32::MAX as usize) as i32;
         let bottom = reserved_bottom.min(i32::MAX as usize) as i32;
-        let line_height = (font.line_height() as i32).saturating_mul(scale);
+        let line_height = font
+            .line_metrics(scaled_size(font, scale))
+            .line_height() as i32;
         let gap = 2i32.saturating_mul(scale);
         let total_height = line_height
             .saturating_mul(3)
@@ -166,49 +173,28 @@ fn draw_scaled_text<T: RasterTarget, F: Font>(
     scale: i32,
     color: Color,
 ) -> Result<(), GraphicsError> {
-    let mut cursor_x = x;
-    for character in text.chars() {
-        let glyph = font
-            .glyph(character)
-            .ok_or(GraphicsError::MissingGlyph(character))?;
-        let row_bytes = (glyph.width as usize).div_ceil(8);
-        for glyph_y in 0..glyph.height as usize {
-            for glyph_x in 0..glyph.width as usize {
-                let byte_index = glyph_y * row_bytes + glyph_x / 8;
-                if glyph.bitmap[byte_index] & (0x80 >> (glyph_x % 8)) == 0 {
-                    continue;
-                }
-                for dy in 0..scale {
-                    for dx in 0..scale {
-                        drawing::draw_pixel(
-                            target,
-                            cursor_x
-                                .saturating_add(
-                                    (glyph.bearing_x as i32 + glyph_x as i32).saturating_mul(scale),
-                                )
-                                .saturating_add(dx),
-                            y.saturating_add(
-                                (glyph.bearing_y as i32 + glyph_y as i32).saturating_mul(scale),
-                            )
-                            .saturating_add(dy),
-                            color,
-                        )?;
-                    }
-                }
-            }
-        }
-        cursor_x = cursor_x.saturating_add((glyph.advance as i32).saturating_mul(scale));
-    }
-    Ok(())
+    draw_text_at_size(
+        target,
+        font,
+        text,
+        x,
+        y,
+        color,
+        TextAlign::Left,
+        scaled_size(font, scale),
+    )
 }
 
 fn measure<F: Font>(font: &F, text: &str, scale: i32) -> Result<i32, GraphicsError> {
-    text.chars().try_fold(0i32, |width, character| {
-        let glyph = font
-            .glyph(character)
-            .ok_or(GraphicsError::MissingGlyph(character))?;
-        Ok(width.saturating_add((glyph.advance as i32).saturating_mul(scale)))
-    })
+    let size = scaled_size(font, scale);
+    let width = measure_text_at_size(font, text, size)?;
+    Ok(i32::try_from(width).unwrap_or(i32::MAX))
+}
+
+fn scaled_size<F: Font>(font: &F, scale: i32) -> u16 {
+    font.default_size()
+        .saturating_mul(scale.clamp(1, 3) as u16)
+        .min(48)
 }
 
 #[cfg(test)]
@@ -220,6 +206,7 @@ mod tests {
         let format = PixelFormat::new(32, 8, 16, 8, 8, 8, 0).unwrap();
         let mut bytes = vec![0; 320 * 240 * 4];
         let mut surface = Surface::new(&mut bytes, 320, 240, 320 * 4, format).unwrap();
+        let font = FontManager::new(crate::desktop::theme::ThemeKind::Aero);
         drawing::clear(&mut surface, Color::rgb(20, 80, 120)).unwrap();
         BetaWatermark::render(
             &mut surface,
@@ -229,6 +216,7 @@ mod tests {
                 build_number: "test",
             },
             34,
+            &font,
         )
         .unwrap();
         drop(surface);
@@ -271,6 +259,7 @@ mod tests {
         let format = PixelFormat::new(32, 8, 16, 8, 8, 8, 0).unwrap();
         let mut bytes = [0; 80 * 60 * 4];
         let mut surface = Surface::new(&mut bytes, 80, 60, 80 * 4, format).unwrap();
+        let font = FontManager::new(crate::desktop::theme::ThemeKind::Aero);
         drawing::clear(&mut surface, Color::BLACK).unwrap();
         BetaWatermark::render(
             &mut surface,
@@ -280,6 +269,7 @@ mod tests {
                 build_number: "test",
             },
             0,
+            &font,
         )
         .unwrap();
     }

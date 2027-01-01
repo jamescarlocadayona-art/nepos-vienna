@@ -4,7 +4,7 @@ use crate::devices::InputEvent;
 use crate::graphics::{
     color::{Color, PixelFormat},
     drawing::{self, Rect, TextAlign},
-    font::BasicFont,
+    font_manager::{FontFamily, FontManager, FontWeight},
     surface::RasterTarget,
     text::draw_text,
     GraphicsError,
@@ -23,8 +23,12 @@ use super::{
     input,
     start_menu::StartMenu,
     taskbar::{NotificationArea, Taskbar, TaskbarAction},
+    terminal::TerminalSession,
     theme::{Theme, Wallpaper},
-    window::{AppId, WindowId, WindowManager, SURFACE_HEIGHT, SURFACE_WIDTH, TASKBAR_HEIGHT},
+    window::{
+        AppId, WindowId, WindowManager, MAX_WINDOWS, SURFACE_HEIGHT, SURFACE_WIDTH,
+        TASKBAR_HEIGHT,
+    },
     DesktopError,
 };
 
@@ -46,11 +50,13 @@ pub struct DesktopShell<'a> {
     context_y: i32,
     shutdown_menu_open: bool,
     settings: SettingsManager<64>,
+    fonts: FontManager<'static>,
     wallpaper_manager: WallpaperManager<32>,
     cursor: CursorManager,
     feedback_center: DesktopFeedbackCenter,
     feedback_dialog: FeedbackDialog,
     system_log: LogStore<64>,
+    terminal: TerminalSession,
 }
 
 impl<'a> DesktopShell<'a> {
@@ -60,9 +66,10 @@ impl<'a> DesktopShell<'a> {
         width: usize,
         height: usize,
     ) -> Result<Self, DesktopError> {
+        let fonts = FontManager::new(crate::desktop::theme::ThemeKind::Aero);
         let mut windows = WindowManager::new(surfaces, format, width, height)?;
-        windows.create_window(AppId::Welcome)?;
-        windows.create_window(AppId::SystemInfo)?;
+        windows.create_window_with_font(AppId::Welcome, &fonts)?;
+        windows.create_window_with_font(AppId::SystemInfo, &fonts)?;
         let pointer_x = (width / 2) as i32;
         let pointer_y = height.saturating_sub(TASKBAR_HEIGHT + 48) as i32;
         windows.set_pointer_position(pointer_x, pointer_y);
@@ -96,11 +103,13 @@ impl<'a> DesktopShell<'a> {
             context_y: 0,
             shutdown_menu_open: false,
             settings,
+            fonts,
             wallpaper_manager: WallpaperManager::new(),
             cursor: CursorManager::new(),
             feedback_center,
             feedback_dialog: FeedbackDialog::new(),
             system_log,
+            terminal: TerminalSession::new(),
         })
     }
 
@@ -116,8 +125,11 @@ impl<'a> DesktopShell<'a> {
         self.notifications = notifications;
     }
 
-    pub fn set_theme(&mut self, theme: Theme) {
+    pub fn set_theme(&mut self, theme: Theme) -> Result<(), DesktopError> {
         self.theme = theme;
+        self.fonts.set_theme(self.theme.kind);
+        self.apply_font_settings();
+        self.refresh_font_rendering()
     }
 
     pub fn settings(&self) -> &SettingsManager<64> {
@@ -142,7 +154,8 @@ impl<'a> DesktopShell<'a> {
             .find(|window| window.app == AppId::Settings)
             .map(|window| window.id);
         if let Some(id) = settings_window {
-            self.windows.set_settings_feedback_state(id, enabled)?;
+            self.windows
+                .set_settings_feedback_state_with_font(id, enabled, &self.fonts)?;
         }
         Ok(())
     }
@@ -200,13 +213,87 @@ impl<'a> DesktopShell<'a> {
         &mut self.cursor
     }
 
-    pub fn apply_settings_theme(&mut self) {
+    pub fn apply_settings_theme(&mut self) -> Result<(), DesktopError> {
         self.theme = match self.settings.theme() {
             crate::desktop::theme::ThemeKind::Aero => Theme::nepos_vienna_aero(),
             crate::desktop::theme::ThemeKind::Basic => Theme::basic(),
             crate::desktop::theme::ThemeKind::Classic => Theme::classic(),
         };
         self.wallpaper = self.settings.wallpaper();
+        self.fonts.set_theme(self.theme.kind);
+        self.apply_font_settings();
+        self.refresh_font_rendering()
+    }
+
+    fn apply_font_settings(&self) {
+        let family = match self.settings.get(SettingScope::User, SettingKey::FontFamily) {
+            Some(SettingValue::Unsigned(1)) => Some(FontFamily::Inter),
+            Some(SettingValue::Unsigned(2)) => Some(FontFamily::OpenSans),
+            _ => None,
+        };
+        let weight = self
+            .settings
+            .get(SettingScope::User, SettingKey::FontWeight)
+            .and_then(|value| match value {
+                SettingValue::Unsigned(value) => FontWeight::from_value(value),
+                _ => None,
+            })
+            .unwrap_or(FontWeight::Regular);
+        let scale = self
+            .settings
+            .get(SettingScope::User, SettingKey::TextScale)
+            .and_then(|value| match value {
+                SettingValue::Unsigned(value) => Some(value),
+                _ => None,
+            })
+            .unwrap_or(100)
+            .clamp(80, 120);
+        self.fonts.set_family_override(family);
+        self.fonts.set_weight(weight);
+        self.fonts.set_text_scale(scale as u16);
+    }
+
+    fn refresh_settings_window(&mut self) -> Result<(), DesktopError> {
+        let Some(id) = self
+            .windows
+            .windows()
+            .find(|window| window.app == AppId::Settings)
+            .map(|window| window.id)
+        else {
+            return Ok(());
+        };
+        let family = self.fonts.primary_family().display_name();
+        let weight = match self.fonts.weight() {
+            FontWeight::Regular => "REGULAR",
+            FontWeight::Medium => "MEDIUM",
+            FontWeight::SemiBold => "SEMIBOLD",
+            FontWeight::Bold => "BOLD",
+        };
+        self.windows.set_settings_typography_state(
+            id,
+            &self.fonts,
+            family,
+            self.fonts.text_scale_percent(),
+            weight,
+            self.feedback_center.enabled(),
+        )?;
+        Ok(())
+    }
+
+    fn refresh_font_rendering(&mut self) -> Result<(), DesktopError> {
+        self.windows.refresh_app_surfaces(&self.fonts)?;
+        let mut open_windows = [None; MAX_WINDOWS];
+        for (index, window) in self.windows.windows().take(MAX_WINDOWS).enumerate() {
+            open_windows[index] = Some((window.id, window.app));
+        }
+        for (id, app) in open_windows.into_iter().flatten() {
+            match app {
+                AppId::Files => self.render_explorer_surface(id)?,
+                AppId::Terminal => self.render_terminal_surface(id)?,
+                _ => {}
+            }
+        }
+        self.refresh_settings_window()
     }
 
     pub fn set_wallpaper(&mut self, wallpaper: Wallpaper) {
@@ -234,14 +321,20 @@ impl<'a> DesktopShell<'a> {
         date: &str,
     ) -> Result<(), GraphicsError> {
         draw_wallpaper(target, &self.theme, self.wallpaper)?;
-        self.icons
-            .render(target, &self.theme, (self.pointer_x, self.pointer_y))?;
+        self.icons.render(
+            target,
+            &self.theme,
+            (self.pointer_x, self.pointer_y),
+            &self.fonts,
+        )?;
         super::watermark::BetaWatermark::render(
             target,
             crate::build_info::BuildMetadata::current(),
             TASKBAR_HEIGHT,
+            &self.fonts,
         )?;
-        self.windows.render(target, &self.theme)?;
+        self.windows
+            .render_with_font(target, &self.theme, &self.fonts)?;
         Taskbar::render(
             target,
             &self.theme,
@@ -249,8 +342,9 @@ impl<'a> DesktopShell<'a> {
             &self.notifications,
             clock,
             date,
+            &self.fonts,
         )?;
-        self.start_menu.render(target, &self.theme)?;
+        self.start_menu.render(target, &self.theme, &self.fonts)?;
         if self.context_open {
             self.render_context_menu(target)?;
         }
@@ -258,8 +352,12 @@ impl<'a> DesktopShell<'a> {
             self.render_shutdown_menu(target)?;
         }
         if self.feedback_dialog.is_open() {
-            self.feedback_dialog
-                .render(target, &self.theme, &self.feedback_center)?;
+            self.feedback_dialog.render(
+                target,
+                &self.theme,
+                &self.feedback_center,
+                &self.fonts,
+            )?;
         }
         self.cursor.render(target)
     }
@@ -348,6 +446,12 @@ impl<'a> DesktopShell<'a> {
             return Ok(());
         }
         if !self.start_menu.open {
+            if let Some(id) = self.focused_terminal_window() {
+                if self.terminal.handle_key(code) {
+                    self.render_terminal_surface(id)?;
+                    return Ok(());
+                }
+            }
             if let Some(id) = self.focused_explorer_window() {
                 if self.explorer.handle_key(code, pressed) {
                     self.render_explorer_surface(id)?;
@@ -511,14 +615,105 @@ impl<'a> DesktopShell<'a> {
                 {
                     let surface_x = local_x * SURFACE_WIDTH / client_width;
                     let surface_y = local_y * SURFACE_HEIGHT / client_height;
-                    if (148..226).contains(&surface_x) && (103..126).contains(&surface_y) {
-                        self.set_feedback_enabled(!self.feedback_center.enabled())
-                            .map_err(DesktopError::from)?;
-                    }
+                    self.handle_settings_click(id, surface_x, surface_y)?;
                 }
             }
         }
         Ok(())
+    }
+
+    fn handle_settings_click(
+        &mut self,
+        id: WindowId,
+        x: usize,
+        y: usize,
+    ) -> Result<(), DesktopError> {
+        if (34..50).contains(&y) && (12..226).contains(&x) {
+            let current = match self.settings.get(SettingScope::User, SettingKey::FontFamily) {
+                Some(SettingValue::Unsigned(value)) if value <= 2 => value,
+                _ => 0,
+            };
+            return self.set_typography_setting(
+                SettingKey::FontFamily,
+                SettingValue::Unsigned((current + 1) % 3),
+            );
+        }
+        if (52..68).contains(&y) && (12..226).contains(&x) {
+            let current = self
+                .settings
+                .get(SettingScope::User, SettingKey::TextScale)
+                .and_then(|value| match value {
+                    SettingValue::Unsigned(value) => Some(value),
+                    _ => None,
+                })
+                .unwrap_or(100)
+                .clamp(80, 120);
+            let next = if x < 120 {
+                current.saturating_sub(10).max(80)
+            } else {
+                current.saturating_add(10).min(120)
+            };
+            return self.set_typography_setting(
+                SettingKey::TextScale,
+                SettingValue::Unsigned(next),
+            );
+        }
+        if (70..86).contains(&y) && (12..226).contains(&x) {
+            let current = self
+                .settings
+                .get(SettingScope::User, SettingKey::FontWeight)
+                .and_then(|value| match value {
+                    SettingValue::Unsigned(value) => FontWeight::from_value(value),
+                    _ => None,
+                })
+                .unwrap_or(FontWeight::Regular);
+            return self.set_typography_setting(
+                SettingKey::FontWeight,
+                SettingValue::Unsigned(current.next().value() as u32),
+            );
+        }
+        if (103..126).contains(&y) && (12..140).contains(&x) {
+            self.settings.set_user_preference(
+                SettingKey::FontFamily,
+                SettingValue::Unsigned(0),
+            )?;
+            self.settings
+                .set_user_preference(SettingKey::TextScale, SettingValue::Unsigned(100))?;
+            self.settings.set_user_preference(
+                SettingKey::FontWeight,
+                SettingValue::Unsigned(400),
+            )?;
+            self.apply_font_settings();
+            return self.refresh_font_rendering();
+        }
+        if (103..126).contains(&y) && (148..226).contains(&x) {
+            self.set_feedback_enabled(!self.feedback_center.enabled())?;
+            self.windows
+                .set_settings_typography_state(
+                    id,
+                    &self.fonts,
+                    self.fonts.primary_family().display_name(),
+                    self.fonts.text_scale_percent(),
+                    match self.fonts.weight() {
+                        FontWeight::Regular => "REGULAR",
+                        FontWeight::Medium => "MEDIUM",
+                        FontWeight::SemiBold => "SEMIBOLD",
+                        FontWeight::Bold => "BOLD",
+                    },
+                    self.feedback_center.enabled(),
+                )?;
+        }
+        Ok(())
+    }
+
+    fn set_typography_setting(
+        &mut self,
+        key: SettingKey,
+        value: SettingValue,
+    ) -> Result<(), DesktopError> {
+        self.settings.set_user_preference(key, value)?;
+        self.apply_font_settings();
+        self.refresh_font_rendering()
     }
 
     fn handle_feedback_action(&mut self, action: FeedbackAction) {
@@ -576,16 +771,21 @@ impl<'a> DesktopShell<'a> {
             self.windows.restore(id)?;
             if app == AppId::Files {
                 self.render_explorer_surface(id)?;
+            } else if app == AppId::Terminal {
+                self.render_terminal_surface(id)?;
+            } else if app == AppId::Settings {
+                self.refresh_settings_window()?;
             }
             return Ok(id);
         }
-        let id = self.windows.create_window(app)?;
+        let id = self.windows.create_window_with_font(app, &self.fonts)?;
         if app == AppId::Settings {
-            self.windows
-                .set_settings_feedback_state(id, self.feedback_center.enabled())?;
+            self.refresh_settings_window()?;
         }
         if app == AppId::Files {
             self.render_explorer_surface(id)?;
+        } else if app == AppId::Terminal {
+            self.render_terminal_surface(id)?;
         }
         self.record_system_event(LogLevel::Info, app.title(), "application window opened")?;
         Ok(id)
@@ -599,9 +799,24 @@ impl<'a> DesktopShell<'a> {
             .map(|window| window.id)
     }
 
+    fn focused_terminal_window(&self) -> Option<WindowId> {
+        let id = self.windows.focused()?;
+        self.windows
+            .window_info(id)
+            .filter(|window| window.app == AppId::Terminal)
+            .map(|window| window.id)
+    }
+
+    fn render_terminal_surface(&mut self, id: WindowId) -> Result<(), DesktopError> {
+        let mut surface = self.windows.surface_mut(id)?;
+        self.terminal.render(&mut surface, &self.fonts)?;
+        Ok(())
+    }
+
     fn render_explorer_surface(&mut self, id: WindowId) -> Result<(), DesktopError> {
         let mut surface = self.windows.surface_mut(id)?;
-        self.explorer.render(&mut surface, &NoStorageSource)?;
+        self.explorer
+            .render(&mut surface, &NoStorageSource, &self.fonts)?;
         Ok(())
     }
 
@@ -622,7 +837,7 @@ impl<'a> DesktopShell<'a> {
         {
             draw_text(
                 target,
-                &BasicFont,
+                &self.fonts,
                 label,
                 x + 10,
                 y + 17 + index as i32 * 34,
@@ -644,7 +859,7 @@ impl<'a> DesktopShell<'a> {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            &self.fonts,
             "POWER CONTROL N/A",
             18,
             y + 18,
@@ -734,6 +949,36 @@ mod tests {
 
     fn desktop_backing() -> Vec<u8> {
         vec![0; MAX_WINDOWS * SURFACE_WIDTH * SURFACE_HEIGHT * 4]
+    }
+
+    #[test]
+    fn terminal_window_accepts_input_and_surfaces_the_runtime_limitation() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        let id = desktop.launch_app(AppId::Terminal).unwrap();
+        assert_eq!(
+            desktop.window_manager().window_info(id).unwrap().app,
+            AppId::Terminal
+        );
+        for character in b"echo hello" {
+            desktop
+                .process_event(InputEvent::Key {
+                    code: *character as u16,
+                    pressed: true,
+                })
+                .unwrap();
+        }
+        desktop
+            .process_event(InputEvent::Key {
+                code: input::KEY_ENTER,
+                pressed: true,
+            })
+            .unwrap();
+        assert_eq!(desktop.terminal.last_command(), Some("echo hello"));
+        assert_eq!(
+            desktop.terminal.last_command_status(),
+            "BASH RUNTIME UNAVAILABLE"
+        );
     }
 
     #[test]

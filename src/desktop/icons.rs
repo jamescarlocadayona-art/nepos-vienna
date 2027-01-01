@@ -1,7 +1,7 @@
 use crate::graphics::{
     color::Color,
     drawing::{self, Rect, TextAlign},
-    font::BasicFont,
+    font_manager::FontManager,
     surface::RasterTarget,
     text::draw_text,
     GraphicsError,
@@ -104,6 +104,7 @@ impl IconManager {
         target: &mut T,
         theme: &Theme,
         pointer: (i32, i32),
+        font: &FontManager<'_>,
     ) -> Result<(), GraphicsError> {
         for (index, icon) in self.icons.iter().enumerate() {
             let hovered = pointer.0 >= icon.x - 4
@@ -129,7 +130,7 @@ impl IconManager {
             draw_icon_glyph(target, icon.app, icon.x + 17, icon.y + 5)?;
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 icon.label,
                 icon.x + 34,
                 icon.y + 53,

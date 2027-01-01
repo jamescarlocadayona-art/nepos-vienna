@@ -7,9 +7,9 @@ use crate::{
     graphics::{
         color::Color,
         drawing::{self, Rect, TextAlign},
-        font::BasicFont,
+        font_manager::FontManager,
         surface::RasterTarget,
-        text::{draw_text as render_text, Font},
+        text::draw_text as render_text,
         GraphicsError,
     },
 };
@@ -18,7 +18,7 @@ use super::theme::Theme;
 
 fn draw_text<T: RasterTarget>(
     target: &mut T,
-    _font: &BasicFont,
+    font: &FontManager<'_>,
     text: &str,
     x: i32,
     y: i32,
@@ -27,12 +27,11 @@ fn draw_text<T: RasterTarget>(
 ) -> Result<(), GraphicsError> {
     let mut buffer = [0; 512];
     let mut length = 0;
-    let font = BasicFont;
     for character in text.chars() {
         if length == buffer.len() {
             break;
         }
-        let visible = if character.is_ascii() && font.glyph(character).is_some() {
+        let visible = if character.is_ascii() && font.supports_character(character) {
             character.to_ascii_uppercase()
         } else {
             '?'
@@ -41,7 +40,7 @@ fn draw_text<T: RasterTarget>(
         length += 1;
     }
     let sanitized = core::str::from_utf8(&buffer[..length]).unwrap_or("?");
-    render_text(target, &font, sanitized, x, y, color, align)
+    render_text(target, font, sanitized, x, y, color, align)
 }
 
 const REPORT_CAPACITY: usize = 4;
@@ -286,6 +285,7 @@ impl FeedbackDialog {
         target: &mut T,
         theme: &Theme,
         center: &DesktopFeedbackCenter,
+        font: &FontManager<'_>,
     ) -> Result<(), GraphicsError> {
         if let Some(permission) = self.pending_capture.take() {
             if let Some(draft) = self.draft.as_mut() {
@@ -313,7 +313,7 @@ impl FeedbackDialog {
         };
         draw_text(
             target,
-            &BasicFont,
+            font,
             title,
             rect.x + 14,
             rect.y + 14,
@@ -321,15 +321,17 @@ impl FeedbackDialog {
             TextAlign::Left,
         )?;
         match self.view {
-            DialogView::Compose => self.render_compose(target, rect, theme)?,
-            DialogView::ScreenshotConsent => self.render_consent(target, rect, theme)?,
-            DialogView::Center => self.render_center(target, rect, theme, center)?,
-            DialogView::Report(index) => self.render_report(target, rect, theme, center, index)?,
+            DialogView::Compose => self.render_compose(target, rect, theme, font)?,
+            DialogView::ScreenshotConsent => self.render_consent(target, rect, theme, font)?,
+            DialogView::Center => self.render_center(target, rect, theme, center, font)?,
+            DialogView::Report(index) => {
+                self.render_report(target, rect, theme, center, index, font)?
+            }
         }
         if !self.status.is_empty() {
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 self.status,
                 rect.x + 12,
                 rect.y + rect.height as i32 - 48,
@@ -345,6 +347,7 @@ impl FeedbackDialog {
         target: &mut T,
         rect: Rect,
         theme: &Theme,
+        font: &FontManager<'_>,
     ) -> Result<(), GraphicsError> {
         let Some(draft) = self.draft else {
             return Ok(());
@@ -352,7 +355,7 @@ impl FeedbackDialog {
         let context = draft.context();
         draw_text(
             target,
-            &BasicFont,
+            font,
             context.application().application_name(),
             rect.x + 12,
             rect.y + 43,
@@ -361,7 +364,7 @@ impl FeedbackDialog {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             context.window_title(),
             rect.x + 12,
             rect.y + 53,
@@ -370,7 +373,7 @@ impl FeedbackDialog {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             "VERSION",
             rect.x + 12,
             rect.y + 63,
@@ -379,7 +382,7 @@ impl FeedbackDialog {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             context.nepos_version(),
             rect.x + 58,
             rect.y + 63,
@@ -388,7 +391,7 @@ impl FeedbackDialog {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             "BUILD",
             rect.x + 136,
             rect.y + 63,
@@ -397,7 +400,7 @@ impl FeedbackDialog {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             context.build_number(),
             rect.x + 166,
             rect.y + 63,
@@ -420,7 +423,7 @@ impl FeedbackDialog {
             )?;
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 category_display_label(*category),
                 rect.x + 30,
                 y + 7,
@@ -437,7 +440,7 @@ impl FeedbackDialog {
             };
         draw_text(
             target,
-            &BasicFont,
+            font,
             "COMMENT (ANONYMOUS; DO NOT INCLUDE PASSWORDS)",
             rect.x + 12,
             rect.y + comment_label_y,
@@ -465,7 +468,7 @@ impl FeedbackDialog {
         for (line, text) in comment.lines().take(5).enumerate() {
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 text,
                 rect.x + 16,
                 rect.y + comment_top + 12 + line as i32 * comment_line_step,
@@ -480,7 +483,7 @@ impl FeedbackDialog {
         };
         draw_text(
             target,
-            &BasicFont,
+            font,
             screenshot_status,
             rect.x + 12,
             rect.y + screenshot_y,
@@ -492,6 +495,7 @@ impl FeedbackDialog {
             rect,
             theme,
             &["SUBMIT", "SAVE DRAFT", "REPORTS", "CANCEL"],
+            font,
         )
     }
 
@@ -500,10 +504,11 @@ impl FeedbackDialog {
         target: &mut T,
         rect: Rect,
         theme: &Theme,
+        font: &FontManager<'_>,
     ) -> Result<(), GraphicsError> {
         draw_text(
             target,
-            &BasicFont,
+            font,
             "Screenshots can contain private information.",
             rect.x + 12,
             rect.y + 72,
@@ -512,7 +517,7 @@ impl FeedbackDialog {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             "NepOS will capture only after you choose Attach.",
             rect.x + 12,
             rect.y + 90,
@@ -521,14 +526,14 @@ impl FeedbackDialog {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             "The image stays local unless you submit it.",
             rect.x + 12,
             rect.y + 108,
             theme.text,
             TextAlign::Left,
         )?;
-        self.render_buttons(target, rect, theme, &["ATTACH", "CANCEL", "", ""])
+        self.render_buttons(target, rect, theme, &["ATTACH", "CANCEL", "", ""], font)
     }
 
     fn render_center<T: RasterTarget>(
@@ -537,6 +542,7 @@ impl FeedbackDialog {
         rect: Rect,
         theme: &Theme,
         center: &DesktopFeedbackCenter,
+        font: &FontManager<'_>,
     ) -> Result<(), GraphicsError> {
         let mut row = 0;
         for report in center.reports() {
@@ -551,7 +557,7 @@ impl FeedbackDialog {
             let draft = report.draft();
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 report_label(report),
                 rect.x + 14,
                 y + 11,
@@ -560,7 +566,7 @@ impl FeedbackDialog {
             )?;
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 category_display_label(draft.category()),
                 rect.x + 132,
                 y + 11,
@@ -569,7 +575,7 @@ impl FeedbackDialog {
             )?;
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 draft.context().application().application_name(),
                 rect.x + 270,
                 y + 11,
@@ -585,10 +591,11 @@ impl FeedbackDialog {
                 theme,
                 54 + row * 20,
                 draft_label(index, draft),
+                font,
             )?;
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 "X",
                 rect.x + rect.width as i32 - 29,
                 rect.y + 61 + row as i32 * 20,
@@ -600,7 +607,7 @@ impl FeedbackDialog {
         if row == 0 {
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 "No reports or drafts saved on this boot.",
                 rect.x + 12,
                 rect.y + 64,
@@ -608,7 +615,7 @@ impl FeedbackDialog {
                 TextAlign::Left,
             )?;
         }
-        self.render_buttons(target, rect, theme, &["BACK", "", "", ""])
+        self.render_buttons(target, rect, theme, &["BACK", "", "", ""], font)
     }
 
     fn render_report<T: RasterTarget>(
@@ -618,6 +625,7 @@ impl FeedbackDialog {
         theme: &Theme,
         center: &DesktopFeedbackCenter,
         index: usize,
+        font: &FontManager<'_>,
     ) -> Result<(), GraphicsError> {
         let Some(report) = center.reports().nth(index) else {
             return Ok(());
@@ -635,7 +643,7 @@ impl FeedbackDialog {
         for (index, line) in lines.iter().enumerate() {
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 line,
                 rect.x + 12,
                 rect.y + 52 + index as i32 * 18,
@@ -645,7 +653,7 @@ impl FeedbackDialog {
         }
         draw_text(
             target,
-            &BasicFont,
+            font,
             context.nepos_version(),
             rect.x + 62,
             rect.y + 52 + 4 * 18,
@@ -654,7 +662,7 @@ impl FeedbackDialog {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             "COMMENT",
             rect.x + 12,
             rect.y + 52 + 5 * 18,
@@ -664,7 +672,7 @@ impl FeedbackDialog {
         for (index, line) in comment.as_str().lines().take(3).enumerate() {
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 line,
                 rect.x + 12,
                 rect.y + 52 + 6 * 18 + index as i32 * 12,
@@ -679,14 +687,14 @@ impl FeedbackDialog {
         };
         draw_text(
             target,
-            &BasicFont,
+            font,
             screenshot,
             rect.x + 12,
             rect.y + 153,
             theme.text,
             TextAlign::Left,
         )?;
-        self.render_buttons(target, rect, theme, &["EXPORT TEXT", "BACK", "", ""])
+        self.render_buttons(target, rect, theme, &["EXPORT TEXT", "BACK", "", ""], font)
     }
 
     fn render_center_row<T: RasterTarget>(
@@ -696,6 +704,7 @@ impl FeedbackDialog {
         theme: &Theme,
         y: i32,
         text: &str,
+        font: &FontManager<'_>,
     ) -> Result<(), GraphicsError> {
         drawing::draw_rounded_rect(
             target,
@@ -706,7 +715,7 @@ impl FeedbackDialog {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             text,
             rect.x + 14,
             rect.y + y + 11,
@@ -721,6 +730,7 @@ impl FeedbackDialog {
         rect: Rect,
         theme: &Theme,
         labels: &[&str; 4],
+        font: &FontManager<'_>,
     ) -> Result<(), GraphicsError> {
         let top = rect.y + rect.height as i32 - 34;
         let total_width = rect.width as i32 - 24;
@@ -738,7 +748,7 @@ impl FeedbackDialog {
             drawing::draw_rounded_rect(target, button, 4, Color::rgb(213, 230, 239), true)?;
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 label,
                 button.x + button.width as i32 / 2,
                 button.y + 15,

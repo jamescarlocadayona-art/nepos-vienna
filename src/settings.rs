@@ -149,6 +149,8 @@ pub enum SettingKey {
     FirmwareCheckIntervalHours,
     FirewallEnabled,
     TextScale,
+    FontFamily,
+    FontWeight,
     HighContrast,
     ReducedAnimations,
     ScreenTimeoutSeconds,
@@ -442,6 +444,8 @@ fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), Settings
             | SettingKey::MasterVolume
             | SettingKey::MicrophoneVolume
             | SettingKey::TextScale
+            | SettingKey::FontFamily
+            | SettingKey::FontWeight
             | SettingKey::ScreenTimeoutSeconds
             | SettingKey::SleepTimeoutSeconds
             | SettingKey::TimeZone
@@ -467,6 +471,20 @@ fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), Settings
             }
             SettingKey::DisplayScale | SettingKey::TextScale => {
                 if (50..=400).contains(&value) {
+                    Ok(())
+                } else {
+                    Err(SettingsError::InvalidValue)
+                }
+            }
+            SettingKey::FontFamily => {
+                if value <= 2 {
+                    Ok(())
+                } else {
+                    Err(SettingsError::InvalidValue)
+                }
+            }
+            SettingKey::FontWeight => {
+                if matches!(value, 400 | 500 | 600 | 700) {
                     Ok(())
                 } else {
                     Err(SettingsError::InvalidValue)

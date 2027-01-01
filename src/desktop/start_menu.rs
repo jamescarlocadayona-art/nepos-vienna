@@ -1,7 +1,7 @@
 use crate::graphics::{
     color::Color,
     drawing::{self, Rect, TextAlign},
-    font::BasicFont,
+    font_manager::FontManager,
     surface::RasterTarget,
     text::draw_text,
     GraphicsError,
@@ -81,18 +81,21 @@ impl StartMenu {
             return None;
         }
         let row = ((y - top - 78) / 42) as usize;
-        let app = *AppId::ALL.get(row)?;
-        self.matches(app).then_some(app)
+        if row >= 4 {
+            return None;
+        }
+        self.matching_apps().nth(row)
     }
 
     pub fn first_match(&self) -> Option<AppId> {
-        AppId::ALL.into_iter().find(|app| self.matches(*app))
+        self.matching_apps().next()
     }
 
     pub fn render<T: RasterTarget>(
         &self,
         target: &mut T,
         theme: &Theme,
+        font: &FontManager<'_>,
     ) -> Result<(), GraphicsError> {
         if !self.open {
             return Ok(());
@@ -130,7 +133,7 @@ impl StartMenu {
         drawing::draw_circle(target, x + 28, y + 28, 7, Color::rgb(35, 91, 126), true)?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             "NEPOS VIENNA",
             x + 52,
             y + 24,
@@ -139,7 +142,7 @@ impl StartMenu {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             "APPLICATIONS",
             x + 17,
             y + 61,
@@ -148,7 +151,7 @@ impl StartMenu {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             "RECENT",
             x + 160,
             y + 61,
@@ -156,10 +159,7 @@ impl StartMenu {
             TextAlign::Left,
         )?;
 
-        for (index, app) in AppId::ALL.iter().copied().enumerate() {
-            if !self.matches(app) {
-                continue;
-            }
+        for (index, app) in self.matching_apps().take(4).enumerate() {
             let row_y = y + 78 + index as i32 * 42;
             drawing::draw_rounded_rect(
                 target,
@@ -170,7 +170,7 @@ impl StartMenu {
             )?;
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 app.title(),
                 x + 22,
                 row_y + 13,
@@ -179,7 +179,7 @@ impl StartMenu {
             )?;
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 app.category(),
                 x + 22,
                 row_y + 27,
@@ -190,7 +190,7 @@ impl StartMenu {
         for (index, recent) in self.recent.iter().flatten().copied().enumerate() {
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 recent.title(),
                 x + 160,
                 y + 88 + index as i32 * 32,
@@ -210,7 +210,7 @@ impl StartMenu {
         if query.is_empty() {
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 "SEARCH APPLICATIONS",
                 x + 20,
                 y + 270,
@@ -220,7 +220,7 @@ impl StartMenu {
         } else {
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 query,
                 x + 20,
                 y + 270,
@@ -235,7 +235,7 @@ impl StartMenu {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             "SETTINGS",
             x + 20,
             y + 309,
@@ -244,7 +244,7 @@ impl StartMenu {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             "POWER",
             x + MENU_WIDTH as i32 - 66,
             y + 309,
@@ -257,6 +257,10 @@ impl StartMenu {
     fn matches(&self, app: AppId) -> bool {
         let query = self.query();
         query.is_empty() || app.title().contains(query) || app.category().contains(query)
+    }
+
+    fn matching_apps(&self) -> impl Iterator<Item = AppId> + '_ {
+        AppId::ALL.into_iter().filter(|app| self.matches(*app))
     }
 
     fn clear_query(&mut self) {
@@ -296,5 +300,17 @@ mod tests {
         menu.record_launch(AppId::Settings);
         let top = 600 - MENU_HEIGHT as i32 - 34;
         assert_eq!(menu.app_at(180, top + 90, 600), Some(AppId::Settings));
+    }
+
+    #[test]
+    fn terminal_is_discoverable_and_selectable_through_search() {
+        let mut menu = StartMenu::new();
+        menu.open = true;
+        for character in "terminal".bytes() {
+            menu.push_character(character);
+        }
+        let top = 600 - MENU_HEIGHT as i32 - 34;
+        assert_eq!(menu.first_match(), Some(AppId::Terminal));
+        assert_eq!(menu.app_at(30, top + 90, 600), Some(AppId::Terminal));
     }
 }

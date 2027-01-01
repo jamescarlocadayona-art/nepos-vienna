@@ -84,12 +84,14 @@ The kernel has no product-key or activation flow. Account, credential, update,
 and permission primitives are in-memory APIs and are not a persistent login
 boundary; the current desktop has no login screen or user isolation.
 
-The source tree has no root `LICENSE` file. A redistribution license and full
-third-party notice bundle must be selected and reviewed before publishing a
-binary release. Cargo dependency license expressions are declared in registry
-metadata and locked in `Cargo.lock`; direct runtime dependencies include
-Argon2, ed25519-dalek, Limine, subtle, and zeroize. This list is not a substitute
-for shipping the notices required by the complete locked dependency graph.
+The root `LICENSE` now selects Apache-2.0 for project-owned NepOS source and
+clearly separates third-party terms. The project copyright holder still must
+be verified before public release. Full findings are in
+[THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md). Cargo dependency license
+expressions are declared in registry metadata and locked in `Cargo.lock`;
+direct runtime dependencies include Argon2, ed25519-dalek, Limine, subtle,
+and zeroize. This list is not a substitute for shipping notices required by
+the complete locked dependency graph.
 
 ## Known limitations and troubleshooting
 

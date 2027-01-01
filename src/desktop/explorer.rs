@@ -1,9 +1,8 @@
 use crate::graphics::{
     color::Color,
     drawing::{self, Rect, TextAlign},
-    font::BasicFont,
     surface::RasterTarget,
-    text::draw_text,
+    text::{draw_text, Font},
     GraphicsError,
 };
 
@@ -275,15 +274,16 @@ impl Explorer {
         }
     }
 
-    pub fn render<T: RasterTarget, S: ExplorerDataSource>(
+    pub fn render<T: RasterTarget, S: ExplorerDataSource, F: Font>(
         &self,
         target: &mut T,
         source: &S,
+        font: &F,
     ) -> Result<(), ExplorerError> {
         drawing::clear(target, Color::rgb(247, 249, 251))?;
-        self.render_toolbar(target)?;
-        self.render_navigation(target)?;
-        self.render_contents(target, source)?;
+        self.render_toolbar(target, font)?;
+        self.render_navigation(target, font)?;
+        self.render_contents(target, source, font)?;
         drawing::fill_rect(
             target,
             Rect::new(0, 127, WIDTH as u32, 1),
@@ -299,7 +299,7 @@ impl Explorer {
         };
         draw_text(
             target,
-            &BasicFont,
+            font,
             status,
             5,
             132,
@@ -309,7 +309,11 @@ impl Explorer {
         Ok(())
     }
 
-    fn render_toolbar<T: RasterTarget>(&self, target: &mut T) -> Result<(), ExplorerError> {
+    fn render_toolbar<T: RasterTarget, F: Font>(
+        &self,
+        target: &mut T,
+        font: &F,
+    ) -> Result<(), ExplorerError> {
         drawing::fill_rect(
             target,
             Rect::new(0, 0, WIDTH as u32, 20),
@@ -333,7 +337,7 @@ impl Explorer {
             )?;
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 label,
                 x + 8,
                 6,
@@ -355,7 +359,7 @@ impl Explorer {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             self.location().label(),
             9,
             27,
@@ -366,7 +370,7 @@ impl Explorer {
         let search_label = if query.is_empty() { "SEARCH" } else { query };
         draw_text(
             target,
-            &BasicFont,
+            font,
             search_label,
             170,
             27,
@@ -376,7 +380,11 @@ impl Explorer {
         Ok(())
     }
 
-    fn render_navigation<T: RasterTarget>(&self, target: &mut T) -> Result<(), ExplorerError> {
+    fn render_navigation<T: RasterTarget, F: Font>(
+        &self,
+        target: &mut T,
+        font: &F,
+    ) -> Result<(), ExplorerError> {
         drawing::fill_rect(
             target,
             Rect::new(0, 40, NAV_WIDTH as u32, 87),
@@ -384,7 +392,7 @@ impl Explorer {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             "FOLDERS",
             5,
             47,
@@ -404,7 +412,7 @@ impl Explorer {
             }
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 location.short_label(),
                 10,
                 y,
@@ -424,10 +432,11 @@ impl Explorer {
         Ok(())
     }
 
-    fn render_contents<T: RasterTarget, S: ExplorerDataSource>(
+    fn render_contents<T: RasterTarget, S: ExplorerDataSource, F: Font>(
         &self,
         target: &mut T,
         source: &S,
+        font: &F,
     ) -> Result<(), ExplorerError> {
         drawing::fill_rect(
             target,
@@ -441,7 +450,7 @@ impl Explorer {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             self.location().label(),
             NAV_WIDTH + 8,
             48,
@@ -449,19 +458,20 @@ impl Explorer {
             TextAlign::Left,
         )?;
         if self.location() == ExplorerLocation::Computer {
-            return self.render_computer(target, source);
+            return self.render_computer(target, source, font);
         }
-        self.render_items(target, source)
+        self.render_items(target, source, font)
     }
 
-    fn render_computer<T: RasterTarget, S: ExplorerDataSource>(
+    fn render_computer<T: RasterTarget, S: ExplorerDataSource, F: Font>(
         &self,
         target: &mut T,
         source: &S,
+        font: &F,
     ) -> Result<(), ExplorerError> {
         draw_text(
             target,
-            &BasicFont,
+            font,
             "LIBRARIES",
             NAV_WIDTH + 8,
             68,
@@ -487,7 +497,7 @@ impl Explorer {
             draw_folder_icon(target, x + 7, 77)?;
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 location.short_label(),
                 x + 19,
                 101,
@@ -499,7 +509,7 @@ impl Explorer {
         if !query.is_empty() && shown == 0 {
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 "NO MATCHES",
                 NAV_WIDTH + 8,
                 88,
@@ -509,7 +519,7 @@ impl Explorer {
         }
         draw_text(
             target,
-            &BasicFont,
+            font,
             "HARD DISK DRIVES",
             NAV_WIDTH + 8,
             114,
@@ -519,7 +529,7 @@ impl Explorer {
         if !source.is_available(ExplorerLocation::Computer) {
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 "STORAGE UNAVAILABLE",
                 NAV_WIDTH + 8,
                 123,
@@ -548,7 +558,7 @@ impl Explorer {
             }
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 item.name,
                 NAV_WIDTH + 22,
                 123,
@@ -563,7 +573,7 @@ impl Explorer {
         if drive_count == 0 {
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 if self.search_query().is_empty() {
                     "NO VOLUMES MOUNTED"
                 } else {
@@ -578,15 +588,16 @@ impl Explorer {
         Ok(())
     }
 
-    fn render_items<T: RasterTarget, S: ExplorerDataSource>(
+    fn render_items<T: RasterTarget, S: ExplorerDataSource, F: Font>(
         &self,
         target: &mut T,
         source: &S,
+        font: &F,
     ) -> Result<(), ExplorerError> {
         if !source.is_available(self.location()) {
             return draw_text(
                 target,
-                &BasicFont,
+                font,
                 "FILESYSTEM UNAVAILABLE",
                 NAV_WIDTH + 8,
                 83,
@@ -627,7 +638,7 @@ impl Explorer {
             )?;
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 item.name,
                 NAV_WIDTH + 17,
                 y + 6,
@@ -647,7 +658,7 @@ impl Explorer {
             };
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 message,
                 NAV_WIDTH + 8,
                 84,
@@ -771,7 +782,7 @@ mod tests {
         let mut bytes = [0; WIDTH * HEIGHT * 4];
         let mut surface = Surface::new(&mut bytes, WIDTH, HEIGHT, WIDTH * 4, format).unwrap();
         Explorer::new()
-            .render(&mut surface, &NoStorageSource)
+            .render(&mut surface, &NoStorageSource, &crate::graphics::font::BasicFont)
             .unwrap();
         assert_eq!(surface.read_pixel(0, 0), Ok(Color::rgb(223, 233, 239)));
         assert_eq!(surface.read_pixel(100, 110), Ok(Color::rgb(247, 249, 251)));

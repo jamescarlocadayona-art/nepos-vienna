@@ -1,7 +1,7 @@
 use crate::graphics::{
     color::Color,
     drawing::{self, Rect, TextAlign},
-    font::BasicFont,
+    font_manager::FontManager,
     surface::RasterTarget,
     text::draw_text,
     GraphicsError,
@@ -80,6 +80,7 @@ impl Taskbar {
         notifications: &NotificationArea,
         clock: &str,
         date: &str,
+        font: &FontManager<'_>,
     ) -> Result<(), GraphicsError> {
         let mut window_list = [None; MAX_WINDOWS];
         for (index, window) in windows.take(MAX_WINDOWS).enumerate() {
@@ -129,7 +130,7 @@ impl Taskbar {
         )?;
         draw_text(
             target,
-            &BasicFont,
+            font,
             "START",
             51,
             top as i32 + 14,
@@ -153,7 +154,7 @@ impl Taskbar {
             )?;
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 match app {
                     AppId::Welcome => "W",
                     AppId::Files => "F",
@@ -202,7 +203,7 @@ impl Taskbar {
             };
             draw_text(
                 target,
-                &BasicFont,
+                font,
                 displayed,
                 left + 8,
                 top as i32 + 14,
@@ -211,7 +212,7 @@ impl Taskbar {
             )?;
             left += 114;
         }
-        render_notifications(target, top as i32, notifications, clock, date)
+        render_notifications(target, top as i32, notifications, clock, date, font)
     }
 }
 
@@ -221,6 +222,7 @@ fn render_notifications<T: RasterTarget>(
     status: &NotificationArea,
     clock: &str,
     date: &str,
+    font: &FontManager<'_>,
 ) -> Result<(), GraphicsError> {
     let right = target.width() as i32 - 12;
     let net = match status.network_connected {
@@ -234,7 +236,7 @@ fn render_notifications<T: RasterTarget>(
     let volume = core::str::from_utf8(&volume_bytes).unwrap_or("VOL--");
     draw_text(
         target,
-        &BasicFont,
+        font,
         net,
         right - 203,
         top + 10,
@@ -243,7 +245,7 @@ fn render_notifications<T: RasterTarget>(
     )?;
     draw_text(
         target,
-        &BasicFont,
+        font,
         battery,
         right - 150,
         top + 10,
@@ -252,7 +254,7 @@ fn render_notifications<T: RasterTarget>(
     )?;
     draw_text(
         target,
-        &BasicFont,
+        font,
         volume,
         right - 102,
         top + 10,
@@ -261,7 +263,7 @@ fn render_notifications<T: RasterTarget>(
     )?;
     draw_text(
         target,
-        &BasicFont,
+        font,
         clock,
         right - 37,
         top + 7,
@@ -270,7 +272,7 @@ fn render_notifications<T: RasterTarget>(
     )?;
     draw_text(
         target,
-        &BasicFont,
+        font,
         date,
         right - 37,
         top + 20,

@@ -1,0 +1,52 @@
+# NepOS Vienna Software License
+
+**License identifier:** Apache License 2.0
+
+Copyright (c) 2027 **PINCH**
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may
+use, reproduce, modify, and distribute NepOS Vienna, in source or binary
+form, under the terms of this License. You may obtain a copy of the License at
+<https://www.apache.org/licenses/LICENSE-2.0>.
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+License for the specific language governing permissions and limitations
+under the License.
+
+## Selection and scope
+
+Apache-2.0 was selected because it is OSI-approved and permits commercial and
+non-commercial use, copying, modification, sublicensing, and redistribution
+of source or binaries while providing an explicit patent license and a clear
+notice-retention model. It does not require derivative software as a whole to
+be released under Apache-2.0, nor does it prohibit paid distribution.
+
+By comparison, MIT would impose fewer formal requirements but would provide
+no explicit patent grant. GPL-3.0 would require covered derivative works to
+be distributed as source under GPL-compatible terms in its usual distribution
+scenario and was not selected because it would add copyleft constraints not
+requested by the project owner. Those alternatives are not the terms of this
+License unless the project owner changes the license in a future release.
+
+This License applies to original NepOS Vienna source and assets owned or
+controlled by the copyright holder. It does **not** supersede or replace
+licenses for third-party components. Third-party components remain subject
+to their own terms as listed in `THIRD_PARTY_LICENSES.md`.
+
+## Redistribution conditions
+
+When redistributing NepOS Vienna, recipients must receive a copy of this
+License and retain all applicable copyright, patent, trademark, attribution,
+and disclaimer notices. Modified files must carry prominent notices stating
+that they have been changed. No additional trademark license is granted.
+
+The Apache-2.0 full text is included in `licenses/APACHE-2.0.txt`.
+
+## Ownership status
+
+The repository remote identifies `jamescarlocadayona-art/nepos-vienna`, but a
+repository remote or contributor name is not proof of legal copyright
+ownership. The copyright holder placeholder above must be replaced with
+verified legal ownership information before public release.

@@ -21,7 +21,7 @@ use nepos_kernel::{
     },
 };
 
-use crate::drivers::virtio_block::VirtioBlockDevice;
+use crate::drivers::{ahci::AhciBlockDevice, virtio_block::VirtioBlockDevice};
 
 const STORAGE_DEVICE_LIMIT: usize = 8;
 const STORAGE_TEST_FILE: &[u8] = b"etc/nepos/storage-test.conf";
@@ -31,6 +31,9 @@ static mut STORAGE_REGISTRY: BlockDeviceRegistry<STORAGE_DEVICE_LIMIT> = BlockDe
 static mut VIRTIO_BLOCK_SLOTS: [core::mem::MaybeUninit<VirtioBlockDevice>; STORAGE_DEVICE_LIMIT] =
     [const { core::mem::MaybeUninit::uninit() }; STORAGE_DEVICE_LIMIT];
 static mut VIRTIO_BLOCK_SLOT_COUNT: usize = 0;
+static mut AHCI_BLOCK_SLOTS: [core::mem::MaybeUninit<AhciBlockDevice>; STORAGE_DEVICE_LIMIT] =
+    [const { core::mem::MaybeUninit::uninit() }; STORAGE_DEVICE_LIMIT];
+static mut AHCI_BLOCK_SLOT_COUNT: usize = 0;
 
 pub fn report(boot_info: &BootInfo<'_>) {
     report_memory(boot_info);
@@ -162,6 +165,85 @@ fn run_virtio_storage_test(
             }
         }
     }
+    Ok(())
+}
+
+fn run_ahci_storage_test(
+    device: &mut AhciBlockDevice,
+    mode: StorageTestMode,
+    info: StorageInfo,
+) -> Result<(), &'static str> {
+    if info.block_count < 2 {
+        return Err("AHCI test requires at least two sectors");
+    }
+    let sector_lba = info.block_count - 1;
+    let mut expected = [0u8; 512];
+    for (index, byte) in expected.iter_mut().enumerate() {
+        *byte = (index as u8).wrapping_mul(29).wrapping_add(0x6d);
+    }
+    let mut actual = [0u8; 512];
+    match mode {
+        StorageTestMode::Write => {
+            device
+                .write_blocks(sector_lba, &expected)
+                .map_err(|_| "AHCI sector write failed")?;
+            device.flush().map_err(|_| "AHCI flush failed")?;
+            device
+                .read_blocks(sector_lba, &mut actual)
+                .map_err(|_| "AHCI sector readback failed")?;
+            if actual != expected {
+                return Err("AHCI sector readback mismatch");
+            }
+        }
+        StorageTestMode::Verify => {
+            device
+                .read_blocks(sector_lba, &mut actual)
+                .map_err(|_| "AHCI persisted sector read failed")?;
+            if actual != expected {
+                return Err("AHCI sector did not persist across restart");
+            }
+        }
+    }
+    kprintln!("AHCI test: sector and flush operations passed");
+    let mut mbr = [0u8; 512];
+    device
+        .read_blocks(0, &mut mbr)
+        .map_err(|_| "AHCI MBR read failed")?;
+    let table = PartitionTable::parse_mbr_bounded(&mbr, info.block_count)
+        .map_err(|_| "AHCI test image has no valid MBR")?;
+    let partition_lba = table
+        .partitions()
+        .find_map(|partition| match partition.kind {
+            PartitionKind::Mbr(0x0b | 0x0c) => Some(partition.start_lba),
+            _ => None,
+        })
+        .ok_or("AHCI test image has no FAT32 MBR partition")?;
+    let mut volume =
+        Fat32Volume::mount(device, partition_lba, false).map_err(|_| "AHCI FAT32 mount failed")?;
+    match mode {
+        StorageTestMode::Write => {
+            volume
+                .create_file("/PHASE25.TXT", STORAGE_TEST_PAYLOAD)
+                .map_err(|_| "AHCI FAT32 create or flush failed")?;
+            let mut data = [0u8; 128];
+            let length = volume
+                .read_file("/PHASE25.TXT", &mut data)
+                .map_err(|_| "AHCI FAT32 readback failed")?;
+            if &data[..length] != STORAGE_TEST_PAYLOAD {
+                return Err("AHCI FAT32 content mismatch");
+            }
+        }
+        StorageTestMode::Verify => {
+            let mut data = [0u8; 128];
+            let length = volume
+                .read_file("/PHASE25.TXT", &mut data)
+                .map_err(|_| "AHCI FAT32 persistence read failed")?;
+            if &data[..length] != STORAGE_TEST_PAYLOAD {
+                return Err("AHCI FAT32 did not persist across restart");
+            }
+        }
+    }
+    kprintln!("AHCI test: FAT32 operations passed");
     Ok(())
 }
 
@@ -563,6 +645,37 @@ fn report_pci(boot_info: &BootInfo<'_>) {
                 Err(error) => kprintln!("VirtIO Block initialization failed: {:?}", error),
             }
         }
+        if controller.kind == StorageControllerKind::Ahci {
+            match AhciBlockDevice::initialize(&mut access, &device) {
+                Ok(mut block_device) => match block_device.identify() {
+                    Ok(info) => {
+                        kprintln!(
+                            "AHCI Block initialized: port={}, {} sectors, {} bytes/sector",
+                            block_device.port_number(),
+                            info.block_count,
+                            info.block_size
+                        );
+                        if let Some(mode) = storage_test_mode {
+                            match run_ahci_storage_test(&mut block_device, mode, info) {
+                                Ok(()) => {
+                                    kprintln!("AHCI test: {:?} phase passed", mode);
+                                    finish_storage_test(true);
+                                }
+                                Err(error) => {
+                                    kprintln!("AHCI test: {:?} phase failed: {}", mode, error);
+                                    finish_storage_test(false);
+                                }
+                            }
+                        }
+                        if register_ahci_block(block_device).is_err() {
+                            kprintln!("AHCI Block: device registry rejected the device");
+                        }
+                    }
+                    Err(error) => kprintln!("AHCI Block identify failed: {:?}", error),
+                },
+                Err(error) => kprintln!("AHCI Block initialization failed: {:?}", error),
+            }
+        }
     }
     if storage_test_mode.is_some() {
         kprintln!("VirtIO test: no usable VirtIO Block device found");
@@ -641,6 +754,25 @@ fn report_pci(boot_info: &BootInfo<'_>) {
             }
             pointer = (header >> 8) as u8;
         }
+    }
+
+    fn register_ahci_block(device: AhciBlockDevice) -> Result<(), ()> {
+        // SAFETY: Hardware discovery runs once during single-CPU startup.
+        unsafe {
+            let count = &mut *core::ptr::addr_of_mut!(AHCI_BLOCK_SLOT_COUNT);
+            if *count == STORAGE_DEVICE_LIMIT {
+                return Err(());
+            }
+            let slots = core::ptr::addr_of_mut!(AHCI_BLOCK_SLOTS)
+                .cast::<core::mem::MaybeUninit<AhciBlockDevice>>();
+            (*slots.add(*count)).write(device);
+            let driver = &mut *(*slots.add(*count)).as_mut_ptr();
+            let registry = &mut *core::ptr::addr_of_mut!(STORAGE_REGISTRY);
+            let id = (*count as u32) + 101;
+            registry.register(id, driver).map_err(|_| ())?;
+            *count += 1;
+        }
+        Ok(())
     }
     if storage_inventory_full {
         kprintln!("storage: controller inventory is full; additional devices may not be listed");

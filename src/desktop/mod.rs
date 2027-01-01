@@ -5,6 +5,7 @@ pub mod icons;
 pub mod shell;
 pub mod start_menu;
 pub mod taskbar;
+pub mod terminal;
 pub mod theme;
 pub mod wallpaper;
 pub mod watermark;
