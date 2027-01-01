@@ -13,3 +13,4 @@ pub mod hal;
 pub mod hardware;
 pub mod pci;
 pub mod security;
+pub mod services;

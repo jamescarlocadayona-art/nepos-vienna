@@ -34,6 +34,15 @@ pub enum SecurityError {
 pub struct AccountId(pub(super) u64);
 
 impl AccountId {
+    #[cfg(test)]
+    pub(crate) const fn new(value: u64) -> Option<Self> {
+        if value == 0 {
+            None
+        } else {
+            Some(Self(value))
+        }
+    }
+
     pub const fn get(self) -> u64 {
         self.0
     }
@@ -62,6 +71,8 @@ pub enum Capability {
     ConfigureSystem = 4,
     PowerControl = 5,
     ManageOwnProfile = 6,
+    ManageServices = 7,
+    ReadSystemLogs = 8,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -76,7 +87,9 @@ impl PermissionSet {
             | (1 << Capability::UseDesktop as u8)
             | (1 << Capability::ConfigureSystem as u8)
             | (1 << Capability::PowerControl as u8)
-            | (1 << Capability::ManageOwnProfile as u8),
+            | (1 << Capability::ManageOwnProfile as u8)
+            | (1 << Capability::ManageServices as u8)
+            | (1 << Capability::ReadSystemLogs as u8),
     );
     pub const STANDARD_USER: Self = Self(
         (1 << Capability::ChangeOwnPassword as u8)
@@ -701,6 +714,11 @@ impl Drop for AccountStore {
 mod tests {
     use super::*;
     use crate::security::{CredentialWorkspace, EntropyError};
+    use crate::services::{
+        ConfigKey, ConfigScope, ConfigStore, ConfigValue, LogLevel, LogStore, ManagedService,
+        NotificationCenter, NotificationPreferences, NotificationPriority, RestartPolicy,
+        ServiceDescriptor, ServiceError, ServiceId, ServiceManager, StartupMode,
+    };
     use argon2::Block;
 
     struct TestEntropy(u8);
@@ -719,6 +737,34 @@ mod tests {
             Ok(())
         }
     }
+
+    const TEST_SERVICE_ID: ServiceId = ServiceId::new(1).unwrap();
+    static TEST_SERVICE_DESCRIPTOR: ServiceDescriptor = ServiceDescriptor {
+        id: TEST_SERVICE_ID,
+        name: "authorization-test",
+        startup: StartupMode::Manual,
+        dependencies: &[],
+        restart: RestartPolicy::NEVER,
+    };
+
+    struct AuthorizationTestService;
+
+    impl ManagedService for AuthorizationTestService {
+        fn descriptor(&self) -> &'static ServiceDescriptor {
+            &TEST_SERVICE_DESCRIPTOR
+        }
+        fn initialize(&self) -> Result<(), ServiceError> {
+            Ok(())
+        }
+        fn start(&self) -> Result<(), ServiceError> {
+            Ok(())
+        }
+        fn stop(&self) -> Result<(), ServiceError> {
+            Ok(())
+        }
+    }
+
+    static AUTHORIZATION_TEST_SERVICE: AuthorizationTestService = AuthorizationTestService;
 
     #[test]
     fn account_auth_permissions_password_change_and_lockable_sessions() {
@@ -766,6 +812,12 @@ mod tests {
             .authorize(&principal, Capability::ManageAccounts)
             .unwrap();
         accounts
+            .authorize(&principal, Capability::ManageServices)
+            .unwrap();
+        accounts
+            .authorize(&principal, Capability::ReadSystemLogs)
+            .unwrap();
+        accounts
             .set_display_name(&principal, admin, "Root Administrator")
             .unwrap();
         assert_eq!(
@@ -811,6 +863,170 @@ mod tests {
             accounts.authorize(&guest_principal, Capability::ManageAccounts),
             Err(SecurityError::NotAuthorized)
         );
+        assert_eq!(
+            accounts.authorize(&guest_principal, Capability::ManageServices),
+            Err(SecurityError::NotAuthorized)
+        );
+        assert_eq!(
+            accounts.authorize(&guest_principal, Capability::ReadSystemLogs),
+            Err(SecurityError::NotAuthorized)
+        );
+
+        let mut service_manager = ServiceManager::<1>::new();
+        service_manager
+            .register(&AUTHORIZATION_TEST_SERVICE)
+            .unwrap();
+        assert_eq!(
+            service_manager.start_authorized(&accounts, &guest_principal, TEST_SERVICE_ID, 3_100),
+            Err(crate::services::ServiceError::NotAuthorized)
+        );
+        service_manager
+            .start_authorized(&accounts, &principal, TEST_SERVICE_ID, 3_200)
+            .unwrap();
+        assert_eq!(
+            service_manager.set_startup_mode_authorized(
+                &accounts,
+                &guest_principal,
+                TEST_SERVICE_ID,
+                StartupMode::Automatic
+            ),
+            Err(crate::services::ServiceError::NotAuthorized)
+        );
+        service_manager
+            .set_startup_mode_authorized(
+                &accounts,
+                &principal,
+                TEST_SERVICE_ID,
+                StartupMode::Automatic,
+            )
+            .unwrap();
+        assert_eq!(
+            service_manager.disable_authorized(&accounts, &guest_principal, TEST_SERVICE_ID),
+            Err(crate::services::ServiceError::NotAuthorized)
+        );
+        service_manager
+            .disable_authorized(&accounts, &principal, TEST_SERVICE_ID)
+            .unwrap();
+        service_manager
+            .enable_authorized(&accounts, &principal, TEST_SERVICE_ID)
+            .unwrap();
+        assert_eq!(service_manager.start_automatic(3_300), Ok(1));
+        assert_eq!(
+            service_manager.stop_authorized(&accounts, &guest_principal, TEST_SERVICE_ID),
+            Err(crate::services::ServiceError::NotAuthorized)
+        );
+        service_manager
+            .stop_authorized(&accounts, &principal, TEST_SERVICE_ID)
+            .unwrap();
+
+        let mut config = ConfigStore::<3>::new();
+        let user_key = ConfigKey::new("wallpaper").unwrap();
+        config
+            .set(
+                &accounts,
+                &guest_principal,
+                ConfigScope::User(guest),
+                user_key,
+                ConfigValue::text("violet").unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            config.get(ConfigScope::User(guest), user_key),
+            Some(ConfigValue::text("violet").unwrap())
+        );
+        assert_eq!(
+            config.get_authorized(
+                &accounts,
+                &guest_principal,
+                ConfigScope::User(admin),
+                user_key
+            ),
+            Err(crate::services::ConfigError::NotAuthorized)
+        );
+        assert_eq!(
+            config.set(
+                &accounts,
+                &guest_principal,
+                ConfigScope::System,
+                ConfigKey::new("boot.mode").unwrap(),
+                ConfigValue::Boolean(true)
+            ),
+            Err(crate::services::ConfigError::NotAuthorized)
+        );
+        assert_eq!(
+            config
+                .entries_authorized(&accounts, &guest_principal, ConfigScope::System)
+                .err(),
+            Some(crate::services::ConfigError::NotAuthorized)
+        );
+
+        let mut logs = LogStore::<2>::new();
+        logs.append(None, LogLevel::Info, "service", "started")
+            .unwrap();
+        assert_eq!(
+            logs.records_authorized(&accounts, &guest_principal).err(),
+            Some(crate::services::LogError::NotAuthorized)
+        );
+        assert_eq!(
+            logs.records_authorized(&accounts, &principal)
+                .unwrap()
+                .count(),
+            1
+        );
+
+        let mut notifications = NotificationCenter::<3, 2>::new();
+        notifications
+            .set_preferences(
+                &accounts,
+                &guest_principal,
+                NotificationPreferences {
+                    enabled: true,
+                    minimum_priority: NotificationPriority::High,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            notifications.notify(
+                Some(guest),
+                Some(3_300),
+                NotificationPriority::Normal,
+                "application",
+                "filtered by user preference"
+            ),
+            Ok(None)
+        );
+        let notification_id = notifications
+            .notify(
+                Some(guest),
+                Some(3_300),
+                NotificationPriority::High,
+                "application",
+                "visible to guest only",
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            notifications
+                .notifications_for_authorized(&accounts, &principal)
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(
+            notifications
+                .notifications_for_authorized(&accounts, &guest_principal)
+                .unwrap()
+                .count(),
+            1
+        );
+        assert_eq!(
+            notifications.dismiss(&accounts, &principal, notification_id),
+            Err(crate::services::NotificationError::NotAuthorized)
+        );
+        notifications
+            .dismiss(&accounts, &guest_principal, notification_id)
+            .unwrap();
+
         accounts
             .set_permissions(&principal, guest, PermissionSet::NONE)
             .unwrap();
