@@ -1,3 +1,4 @@
+mod access;
 mod arp;
 mod device;
 mod dhcp;
@@ -15,6 +16,11 @@ mod socket;
 mod tcp;
 mod udp;
 
+pub use access::{
+    CaptivePortalAuth, CaptivePortalSession, CaptivePortalStatus, ConnectivityState,
+    CredentialBuffer, NetworkAccessError, NetworkAccessManager, NetworkProfile,
+    NetworkProfileStore, PortalBrowserStatus, ProbeEvidence, ProxyConfig, ProxyMode, TlsStatus,
+};
 pub use arp::{ArpPacket, ArpTable, ArpTableError};
 pub use device::{LinkState, NetworkDevice, NetworkDeviceError, NetworkDeviceInfo};
 pub use dhcp::{DhcpClient, DhcpError, DhcpLease, DhcpState};
