@@ -566,8 +566,9 @@ impl<'a> WindowManager<'a> {
                 "SYSTEM SETTINGS",
                 &[
                     "DISPLAY",
-                    "THEME: NEPOS VIENNA AERO",
-                    "INPUT: PS2 WHEN AVAILABLE",
+                    "PERSONALIZATION",
+                    "NETWORK SOUND STORAGE",
+                    "CONTROL PANEL CATEGORY ICON",
                 ],
             ),
             AppId::SystemInfo => (
@@ -852,7 +853,8 @@ mod tests {
         let id = wm.create_window(AppId::Welcome).unwrap();
         wm.destroy_window(id).unwrap();
         assert_eq!(wm.windows().count(), 0);
-        assert!(wm.create_window(AppId::Settings).is_ok());
+        let settings_id = wm.create_window(AppId::Settings).unwrap();
+        wm.destroy_window(settings_id).unwrap();
     }
 
     #[test]

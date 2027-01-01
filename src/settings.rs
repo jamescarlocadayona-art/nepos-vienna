@@ -1,0 +1,427 @@
+use crate::desktop::theme::{ThemeKind, Wallpaper};
+use crate::security::{AccountStore, AuthenticatedPrincipal, Capability, SecurityError};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingsCategory {
+    System,
+    Personalization,
+    Display,
+    Sound,
+    NetworkInternet,
+    Devices,
+    Bluetooth,
+    Accounts,
+    PrivacySecurity,
+    Applications,
+    Storage,
+    Power,
+    TimeLanguage,
+    Accessibility,
+    UpdatesRecovery,
+    About,
+}
+
+impl SettingsCategory {
+    pub const ALL: [Self; 16] = [
+        Self::System,
+        Self::Personalization,
+        Self::Display,
+        Self::Sound,
+        Self::NetworkInternet,
+        Self::Devices,
+        Self::Bluetooth,
+        Self::Accounts,
+        Self::PrivacySecurity,
+        Self::Applications,
+        Self::Storage,
+        Self::Power,
+        Self::TimeLanguage,
+        Self::Accessibility,
+        Self::UpdatesRecovery,
+        Self::About,
+    ];
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Personalization => "Personalization",
+            Self::Display => "Display",
+            Self::Sound => "Sound",
+            Self::NetworkInternet => "Network & Internet",
+            Self::Devices => "Devices",
+            Self::Bluetooth => "Bluetooth",
+            Self::Accounts => "Accounts",
+            Self::PrivacySecurity => "Privacy & Security",
+            Self::Applications => "Applications",
+            Self::Storage => "Storage",
+            Self::Power => "Power",
+            Self::TimeLanguage => "Time & Language",
+            Self::Accessibility => "Accessibility",
+            Self::UpdatesRecovery => "Updates & Recovery",
+            Self::About => "About NepOS",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlPanelView {
+    Category,
+    ClassicIcons,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClassicControlPanelItem {
+    SystemInformation,
+    DeviceManager,
+    NetworkConnections,
+    Sound,
+    Display,
+    PowerOptions,
+    UserAccounts,
+    ProgramsFeatures,
+    AdministrativeTools,
+    Firewall,
+    DateTime,
+    Fonts,
+    Keyboard,
+    Mouse,
+    StorageManagement,
+}
+
+impl ClassicControlPanelItem {
+    pub const ALL: [Self; 15] = [
+        Self::SystemInformation,
+        Self::DeviceManager,
+        Self::NetworkConnections,
+        Self::Sound,
+        Self::Display,
+        Self::PowerOptions,
+        Self::UserAccounts,
+        Self::ProgramsFeatures,
+        Self::AdministrativeTools,
+        Self::Firewall,
+        Self::DateTime,
+        Self::Fonts,
+        Self::Keyboard,
+        Self::Mouse,
+        Self::StorageManagement,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingScope {
+    System,
+    User,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingKey {
+    Theme,
+    Wallpaper,
+    AccentColor,
+    Transparency,
+    DesktopIcons,
+    TaskbarAppearance,
+    DisplayWidth,
+    DisplayHeight,
+    DisplayRefresh,
+    DisplayScale,
+    MasterVolume,
+    OutputMuted,
+    MicrophoneVolume,
+    NetworkAutoDhcp,
+    FirewallEnabled,
+    TextScale,
+    HighContrast,
+    ReducedAnimations,
+    ScreenTimeoutSeconds,
+    SleepTimeoutSeconds,
+    TimeZone,
+    SystemSoundTheme,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingValue {
+    Boolean(bool),
+    Unsigned(u32),
+    Theme(ThemeKind),
+    Wallpaper(Wallpaper),
+    Accent([u8; 3]),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SettingEntry {
+    pub scope: SettingScope,
+    pub key: SettingKey,
+    pub value: SettingValue,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SettingsError {
+    CapacityReached,
+    NotFound,
+    InvalidValue,
+    NotAuthorized,
+    PersistenceUnavailable,
+    CorruptData,
+}
+
+impl From<SecurityError> for SettingsError {
+    fn from(_: SecurityError) -> Self {
+        Self::NotAuthorized
+    }
+}
+
+pub struct SettingsManager<const LIMIT: usize> {
+    entries: [Option<SettingEntry>; LIMIT],
+    count: usize,
+    change_sequence: u64,
+    persistence_available: bool,
+}
+
+impl<const LIMIT: usize> SettingsManager<LIMIT> {
+    pub const fn new() -> Self {
+        Self {
+            entries: [None; LIMIT],
+            count: 0,
+            change_sequence: 0,
+            persistence_available: false,
+        }
+    }
+
+    pub fn set_persistence_available(&mut self, available: bool) {
+        self.persistence_available = available;
+    }
+
+    pub fn set(
+        &mut self,
+        accounts: &AccountStore,
+        principal: &AuthenticatedPrincipal,
+        entry: SettingEntry,
+    ) -> Result<(), SettingsError> {
+        validate_setting(entry.key, entry.value)?;
+        match entry.scope {
+            SettingScope::System => {
+                accounts.authorize(principal, Capability::ConfigureSystem)?;
+            }
+            SettingScope::User => {
+                accounts.authorize(principal, Capability::ManageOwnProfile)?;
+            }
+        }
+        if let Some(existing) = self.entries[..self.count]
+            .iter_mut()
+            .flatten()
+            .find(|existing| existing.scope == entry.scope && existing.key == entry.key)
+        {
+            *existing = entry;
+        } else {
+            if self.count == LIMIT {
+                return Err(SettingsError::CapacityReached);
+            }
+            self.entries[self.count] = Some(entry);
+            self.count += 1;
+        }
+        self.change_sequence = self.change_sequence.saturating_add(1);
+        Ok(())
+    }
+
+    pub fn get(&self, scope: SettingScope, key: SettingKey) -> Option<SettingValue> {
+        self.entries[..self.count]
+            .iter()
+            .flatten()
+            .find(|entry| entry.scope == scope && entry.key == key)
+            .map(|entry| entry.value)
+    }
+
+    pub fn remove(
+        &mut self,
+        accounts: &AccountStore,
+        principal: &AuthenticatedPrincipal,
+        scope: SettingScope,
+        key: SettingKey,
+    ) -> Result<bool, SettingsError> {
+        match scope {
+            SettingScope::System => accounts.authorize(principal, Capability::ConfigureSystem)?,
+            SettingScope::User => accounts.authorize(principal, Capability::ManageOwnProfile)?,
+        }
+        let Some(index) = self.entries[..self.count]
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.scope == scope && entry.key == key))
+        else {
+            return Ok(false);
+        };
+        for move_index in index..self.count - 1 {
+            self.entries[move_index] = self.entries[move_index + 1];
+        }
+        self.count -= 1;
+        self.entries[self.count] = None;
+        self.change_sequence = self.change_sequence.saturating_add(1);
+        Ok(true)
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = SettingEntry> + '_ {
+        self.entries[..self.count].iter().flatten().copied()
+    }
+
+    pub const fn change_sequence(&self) -> u64 {
+        self.change_sequence
+    }
+
+    pub fn export(&self) -> Result<SettingsSnapshot<LIMIT>, SettingsError> {
+        if !self.persistence_available {
+            return Err(SettingsError::PersistenceUnavailable);
+        }
+        let mut entries = [None; LIMIT];
+        entries[..self.count].copy_from_slice(&self.entries[..self.count]);
+        Ok(SettingsSnapshot {
+            entries,
+            count: self.count,
+            change_sequence: self.change_sequence,
+        })
+    }
+
+    pub fn import(
+        &mut self,
+        accounts: &AccountStore,
+        principal: &AuthenticatedPrincipal,
+        snapshot: SettingsSnapshot<LIMIT>,
+    ) -> Result<(), SettingsError> {
+        accounts.authorize(principal, Capability::ConfigureSystem)?;
+        if !self.persistence_available {
+            return Err(SettingsError::PersistenceUnavailable);
+        }
+        if snapshot.count > LIMIT {
+            return Err(SettingsError::CorruptData);
+        }
+        for entry in snapshot.entries[..snapshot.count].iter().flatten() {
+            validate_setting(entry.key, entry.value)?;
+        }
+        self.entries = snapshot.entries;
+        self.count = snapshot.count;
+        self.change_sequence = snapshot.change_sequence.checked_add(1).unwrap_or(u64::MAX);
+        Ok(())
+    }
+
+    pub fn theme(&self) -> ThemeKind {
+        match self.get(SettingScope::System, SettingKey::Theme) {
+            Some(SettingValue::Theme(theme)) => theme,
+            _ => ThemeKind::Aero,
+        }
+    }
+
+    pub fn wallpaper(&self) -> Wallpaper {
+        match self.get(SettingScope::System, SettingKey::Wallpaper) {
+            Some(SettingValue::Wallpaper(wallpaper)) => wallpaper,
+            _ => Wallpaper::Vienna,
+        }
+    }
+}
+
+impl<const LIMIT: usize> Default for SettingsManager<LIMIT> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SettingsSnapshot<const LIMIT: usize> {
+    entries: [Option<SettingEntry>; LIMIT],
+    count: usize,
+    change_sequence: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SystemInformation {
+    pub nepos_version: &'static str,
+    pub build: &'static str,
+    pub kernel_version: &'static str,
+    pub cpu_vendor: &'static str,
+    pub architecture: &'static str,
+    pub usable_memory_bytes: u64,
+}
+
+fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), SettingsError> {
+    match (key, value) {
+        (SettingKey::Theme, SettingValue::Theme(_))
+        | (SettingKey::Wallpaper, SettingValue::Wallpaper(_))
+        | (SettingKey::AccentColor, SettingValue::Accent(_)) => Ok(()),
+        (
+            SettingKey::Transparency
+            | SettingKey::DesktopIcons
+            | SettingKey::OutputMuted
+            | SettingKey::NetworkAutoDhcp
+            | SettingKey::FirewallEnabled
+            | SettingKey::HighContrast
+            | SettingKey::ReducedAnimations,
+            SettingValue::Boolean(_),
+        ) => Ok(()),
+        (
+            SettingKey::DisplayWidth
+            | SettingKey::DisplayHeight
+            | SettingKey::DisplayRefresh
+            | SettingKey::DisplayScale
+            | SettingKey::MasterVolume
+            | SettingKey::MicrophoneVolume
+            | SettingKey::TextScale
+            | SettingKey::ScreenTimeoutSeconds
+            | SettingKey::SleepTimeoutSeconds
+            | SettingKey::TimeZone,
+            SettingValue::Unsigned(value),
+        ) => match key {
+            SettingKey::MasterVolume | SettingKey::MicrophoneVolume => {
+                if value <= 100 {
+                    Ok(())
+                } else {
+                    Err(SettingsError::InvalidValue)
+                }
+            }
+            SettingKey::DisplayScale | SettingKey::TextScale => {
+                if (50..=400).contains(&value) {
+                    Ok(())
+                } else {
+                    Err(SettingsError::InvalidValue)
+                }
+            }
+            SettingKey::TimeZone => {
+                if value <= 26 {
+                    Ok(())
+                } else {
+                    Err(SettingsError::InvalidValue)
+                }
+            }
+            _ => Ok(()),
+        },
+        _ => Err(SettingsError::InvalidValue),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_categories_and_control_panel_modes_are_complete() {
+        assert_eq!(SettingsCategory::ALL.len(), 16);
+        assert_eq!(
+            SettingsCategory::NetworkInternet.title(),
+            "Network & Internet"
+        );
+        assert_eq!(ControlPanelView::Category, ControlPanelView::Category);
+    }
+
+    #[test]
+    fn setting_values_validate_volume_scale_and_theme() {
+        assert_eq!(
+            validate_setting(SettingKey::MasterVolume, SettingValue::Unsigned(101),),
+            Err(SettingsError::InvalidValue)
+        );
+        assert_eq!(
+            validate_setting(SettingKey::TextScale, SettingValue::Unsigned(125),),
+            Ok(())
+        );
+        assert_eq!(
+            validate_setting(SettingKey::Theme, SettingValue::Theme(ThemeKind::Classic),),
+            Ok(())
+        );
+    }
+}

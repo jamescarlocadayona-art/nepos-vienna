@@ -67,6 +67,42 @@ impl Theme {
             shadow: Color::rgba(0, 0, 0, 92),
         }
     }
+
+    pub const fn basic() -> Self {
+        Self {
+            kind: ThemeKind::Basic,
+            desktop_top: Color::rgb(100, 100, 100),
+            desktop_bottom: Color::rgb(160, 160, 160),
+            taskbar: Color::rgba(128, 128, 128, 240),
+            taskbar_edge: Color::rgba(220, 220, 220, 220),
+            active_title: Color::rgba(100, 100, 100, 240),
+            inactive_title: Color::rgba(150, 150, 150, 240),
+            window_body: Color::rgba(235, 235, 235, 245),
+            border: Color::rgba(200, 200, 200, 240),
+            accent: Color::rgb(130, 130, 130),
+            text: Color::rgb(24, 24, 24),
+            muted_text: Color::rgb(190, 190, 190),
+            shadow: Color::rgba(0, 0, 0, 64),
+        }
+    }
+
+    pub const fn classic() -> Self {
+        Self {
+            kind: ThemeKind::Classic,
+            desktop_top: Color::rgb(0, 128, 128),
+            desktop_bottom: Color::rgb(0, 128, 128),
+            taskbar: Color::rgba(192, 192, 192, 255),
+            taskbar_edge: Color::rgba(255, 255, 255, 255),
+            active_title: Color::rgba(0, 64, 128, 255),
+            inactive_title: Color::rgba(128, 128, 128, 255),
+            window_body: Color::rgba(192, 192, 192, 255),
+            border: Color::rgba(255, 255, 255, 255),
+            accent: Color::rgb(0, 64, 128),
+            text: Color::rgb(0, 0, 0),
+            muted_text: Color::rgb(96, 96, 96),
+            shadow: Color::rgba(0, 0, 0, 64),
+        }
+    }
 }
 
 impl Default for Theme {

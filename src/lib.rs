@@ -16,4 +16,5 @@ pub mod network;
 pub mod pci;
 pub mod security;
 pub mod services;
+pub mod settings;
 pub mod storage;

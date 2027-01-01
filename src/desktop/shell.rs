@@ -7,6 +7,7 @@ use crate::graphics::{
     text::draw_text,
     GraphicsError,
 };
+use crate::settings::SettingsManager;
 
 use super::{
     explorer::{Explorer, NoStorageSource},
@@ -36,6 +37,7 @@ pub struct DesktopShell<'a> {
     context_x: i32,
     context_y: i32,
     shutdown_menu_open: bool,
+    settings: SettingsManager<64>,
 }
 
 impl<'a> DesktopShell<'a> {
@@ -65,6 +67,7 @@ impl<'a> DesktopShell<'a> {
             context_x: 0,
             context_y: 0,
             shutdown_menu_open: false,
+            settings: SettingsManager::new(),
         })
     }
 
@@ -82,6 +85,23 @@ impl<'a> DesktopShell<'a> {
 
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
+    }
+
+    pub fn settings(&self) -> &SettingsManager<64> {
+        &self.settings
+    }
+
+    pub fn settings_mut(&mut self) -> &mut SettingsManager<64> {
+        &mut self.settings
+    }
+
+    pub fn apply_settings_theme(&mut self) {
+        self.theme = match self.settings.theme() {
+            crate::desktop::theme::ThemeKind::Aero => Theme::nepos_vienna_aero(),
+            crate::desktop::theme::ThemeKind::Basic => Theme::basic(),
+            crate::desktop::theme::ThemeKind::Classic => Theme::classic(),
+        };
+        self.wallpaper = self.settings.wallpaper();
     }
 
     pub fn set_wallpaper(&mut self, wallpaper: Wallpaper) {
