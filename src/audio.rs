@@ -6,6 +6,7 @@ mod manager;
 mod mixer;
 mod stream;
 mod system;
+mod tones;
 mod wav;
 
 pub use buffer::{AudioBuffer, AudioBufferError, MAX_AUDIO_SAMPLES};
@@ -18,4 +19,8 @@ pub use manager::{AudioManager, AudioManagerError};
 pub use mixer::{AudioMixer, MixerError};
 pub use stream::{AudioStream, StreamId, StreamState};
 pub use system::{SystemSoundConfig, SystemSoundEvent};
+pub use tones::{
+    asset_manifest as tone_asset_manifest, available_message_tones, available_ringtones, ToneAsset,
+    ToneError, ToneId, ToneKind, TonePreferences, MESSAGE_TONES, RINGTONES,
+};
 pub use wav::{WavError, WavFormat};

@@ -1,0 +1,40 @@
+{
+  "availabilityScope": "current-worktree",
+  "cellularOnlyTones": [],
+  "note": "Nokia Tune.aac is not present in the inspected workspace and is not registered.",
+  "ringtones": [
+    {"name":"Always here","path":"assets/ringtone/Always here.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Chipper","path":"assets/ringtone/Chipper.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Delirium","path":"assets/ringtone/Delirium.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Euphoria","path":"assets/ringtone/Euphoria.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Glint","path":"assets/ringtone/Glint.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Higher","path":"assets/ringtone/Higher.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Incoming","path":"assets/ringtone/Incoming.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Low band","path":"assets/ringtone/Low band.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Low","path":"assets/ringtone/Low.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Marbles","path":"assets/ringtone/Marbles.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Night hype","path":"assets/ringtone/Night hype.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Nostalgia","path":"assets/ringtone/Nostalgia.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Nuance","path":"assets/ringtone/Nuance.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Past times","path":"assets/ringtone/Past times.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Peal","path":"assets/ringtone/Peal.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Polaris","path":"assets/ringtone/Polaris.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Re-treat","path":"assets/ringtone/Re-treat.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Ring ring","path":"assets/ringtone/Ring ring.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Shine","path":"assets/ringtone/Shine.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Signum","path":"assets/ringtone/Signum.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Soulful","path":"assets/ringtone/Soulful.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Stinger","path":"assets/ringtone/Stinger.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Sunsilk","path":"assets/ringtone/Sunsilk.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Sweet jamming","path":"assets/ringtone/Sweet jamming.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"The trick","path":"assets/ringtone/The trick.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"}
+  ],
+  "messageTones": [
+    {"name":"Message 1","path":"assets/msg_tone/Message 1.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Message 2","path":"assets/msg_tone/Message 2.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Message 3","path":"assets/msg_tone/Message 3.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Message 4","path":"assets/msg_tone/Message 4.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Message 5","path":"assets/msg_tone/Message 5.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"},
+    {"name":"Message 6","path":"assets/msg_tone/Message 6.aac","format":"AAC","default":false,"requiresCellular":false,"available":true,"packaged":false,"sourceControl":"workspace-only","attribution":null,"license":null,"rightsStatus":"unknown"}
+  ]
+}

@@ -250,6 +250,14 @@ impl<const MODEMS: usize> CellularManager<MODEMS> {
         self.modems[..self.len].iter().flatten().copied()
     }
 
+    pub fn has_voice_capable_modem(&self) -> bool {
+        self.devices().any(|modem| modem.descriptor.voice_supported)
+    }
+
+    pub fn has_sms_capable_modem(&self) -> bool {
+        self.devices().any(|modem| modem.descriptor.sms_supported)
+    }
+
     pub fn status_authorized(
         &self,
         accounts: &AccountStore,

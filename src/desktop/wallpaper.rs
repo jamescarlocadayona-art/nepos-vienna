@@ -46,6 +46,10 @@ impl<const LIMIT: usize> WallpaperManager<LIMIT> {
         }
     }
 
+    pub const fn asset_manifest() -> &'static str {
+        include_str!("../../assets/wallpaper/metadata.json")
+    }
+
     pub fn apply(
         &mut self,
         accounts: &AccountStore,
@@ -79,7 +83,9 @@ impl<const LIMIT: usize> WallpaperManager<LIMIT> {
             return Err(WallpaperError::NotFound);
         }
         self.count -= 1;
-        let entry = self.history[self.count].take().ok_or(WallpaperError::NotFound)?;
+        let entry = self.history[self.count]
+            .take()
+            .ok_or(WallpaperError::NotFound)?;
         self.current = Some(entry);
         Ok(entry)
     }
@@ -138,5 +144,14 @@ mod tests {
         manager.apply(&accounts, &principal, Wallpaper::Aurora, WallpaperFit::Center).unwrap();
         assert_eq!(manager.current().unwrap().wallpaper, Wallpaper::Aurora);
         assert_eq!(manager.restore().unwrap().wallpaper, Wallpaper::Vienna);
+    }
+
+    #[test]
+    fn wallpaper_manager_exposes_complete_manifest_without_claiming_unknown_rights() {
+        let manifest = WallpaperManager::<1>::asset_manifest();
+        assert_eq!(manifest.matches("\"path\"").count(), 34);
+        assert!(manifest.contains("\"resolution\":\"4480x2520\""));
+        assert!(manifest.contains("\"rightsStatus\":\"unknown\""));
+        assert!(manifest.contains("\"packaged\":false"));
     }
 }
