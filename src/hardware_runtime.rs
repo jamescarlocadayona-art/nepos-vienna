@@ -14,6 +14,7 @@ use nepos_kernel::{
     hardware::{FramebufferInfo, MemorySummary},
     network::HardwareCompatibilityRegistry,
     pci,
+    storage::{StorageController, StorageControllerKind},
 };
 
 pub fn report(boot_info: &BootInfo<'_>) {
@@ -231,6 +232,9 @@ fn report_pci() {
     let mut network_registry = HardwareCompatibilityRegistry::<32>::new();
     let mut gpu_inventory = GpuInventory::<32>::new();
     let mut gpu_inventory_full = false;
+    let mut storage_devices = [None; 32];
+    let mut storage_count = 0usize;
+    let mut storage_inventory_full = false;
     match pci::enumerate(&mut access, |device| {
         kprintln!(
             "PCI {:02x}:{:02x}.{} {:04x}:{:04x} class={:02x}:{:02x}:{:02x}",
@@ -269,12 +273,78 @@ fn report_pci() {
                 kprintln!("GPU: adapter inventory limit reached: {:?}", error);
             }
         }
+        if let Some(controller) = StorageController::from_pci(&device) {
+            kprintln!(
+                "storage: {:?} PCI {:02x}:{:02x}.{} {:04x}:{:04x}, status={:?}; no controller driver or sector I/O active",
+                controller.kind,
+                controller.bus,
+                controller.device,
+                controller.function,
+                controller.vendor_id,
+                controller.device_id,
+                controller.status
+            );
+            if storage_count < storage_devices.len() {
+                storage_devices[storage_count] = Some(device);
+                storage_count += 1;
+            } else {
+                storage_inventory_full = true;
+            }
+        }
     }) {
         Ok(count) => kprintln!(
             "PCI: {} functions enumerated using legacy config space (segment 0, 256-byte registers)",
             count
         ),
         Err(error) => kprintln!("PCI: enumeration failed: {:?}", error),
+    }
+    for device in storage_devices[..storage_count].iter().flatten().copied() {
+        let Some(controller) = StorageController::from_pci(&device) else {
+            continue;
+        };
+        let bar_index = match controller.kind {
+            StorageControllerKind::IdeCompatible => 4,
+            StorageControllerKind::Ahci => 5,
+            StorageControllerKind::Nvme
+            | StorageControllerKind::VirtioBlock
+            | StorageControllerKind::UsbHost(_)
+            | StorageControllerKind::OtherStorageController => 0,
+        };
+        let bar = pci::read_bar(&mut access, &device, bar_index);
+        let capabilities = pci::read_capabilities(&mut access, &device);
+        match (bar, capabilities) {
+            (Ok(bar), Ok(capabilities)) => kprintln!(
+                "storage config: PCI {:02x}:{:02x}.{} BAR{}={:?}, bus-master-enabled={}, IRQ line={:?} pin={:?} MSI={} MSI-X={}; BAR size and DMA mapping unavailable",
+                device.address.bus,
+                device.address.device,
+                device.address.function,
+                bar_index,
+                bar,
+                capabilities.bus_master_enabled,
+                capabilities.interrupt_line,
+                capabilities.interrupt_pin,
+                capabilities.msi,
+                capabilities.msix
+            ),
+            (Err(error), _) => kprintln!(
+                "storage config: PCI {:02x}:{:02x}.{} BAR{} read failed: {:?}",
+                device.address.bus,
+                device.address.device,
+                device.address.function,
+                bar_index,
+                error
+            ),
+            (_, Err(error)) => kprintln!(
+                "storage config: PCI {:02x}:{:02x}.{} interrupt/capability scan failed: {:?}",
+                device.address.bus,
+                device.address.device,
+                device.address.function,
+                error
+            ),
+        }
+    }
+    if storage_inventory_full {
+        kprintln!("storage: controller inventory is full; additional devices may not be listed");
     }
     if gpu_inventory.count() == 0 {
         kprintln!("GPU: no PCI display-class adapters detected");

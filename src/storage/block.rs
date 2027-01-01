@@ -14,6 +14,7 @@ pub enum BlockRegistryError {
     NotFound,
     OutOfRange,
     InvalidBuffer,
+    ReadOnly,
     DeviceError(crate::devices::DeviceError),
 }
 
@@ -27,6 +28,7 @@ impl From<crate::devices::DeviceError> for BlockRegistryError {
 pub struct RegisteredBlockDevice {
     pub id: u32,
     pub status: BlockDeviceStatus,
+    pub read_only: bool,
     pub info: StorageInfo,
 }
 
@@ -50,6 +52,15 @@ impl<const LIMIT: usize> BlockDeviceRegistry<LIMIT> {
         id: u32,
         device: &'static mut dyn BlockDevice,
     ) -> Result<StorageInfo, BlockRegistryError> {
+        self.register_with_mode(id, device, false)
+    }
+
+    pub fn register_with_mode(
+        &mut self,
+        id: u32,
+        device: &'static mut dyn BlockDevice,
+        read_only: bool,
+    ) -> Result<StorageInfo, BlockRegistryError> {
         if id == 0 {
             return Err(BlockRegistryError::InvalidId);
         }
@@ -71,6 +82,7 @@ impl<const LIMIT: usize> BlockDeviceRegistry<LIMIT> {
         self.records[self.count] = Some(RegisteredBlockDevice {
             id,
             status: BlockDeviceStatus::Present,
+            read_only,
             info,
         });
         self.count += 1;
@@ -100,7 +112,11 @@ impl<const LIMIT: usize> BlockDeviceRegistry<LIMIT> {
 
     pub fn write(&mut self, id: u32, lba: u64, buffer: &[u8]) -> Result<(), BlockRegistryError> {
         let index = self.find(id)?;
-        let info = self.records[index].unwrap().info;
+        let record = self.records[index].unwrap();
+        if record.read_only {
+            return Err(BlockRegistryError::ReadOnly);
+        }
+        let info = record.info;
         validate_transfer(info, lba, buffer.len())?;
         let device = &mut self.devices[index].as_mut().unwrap().1;
         (*device).write_blocks(lba, buffer)?;
@@ -213,6 +229,56 @@ mod tests {
         assert_eq!(
             registry.read(1, 0, &mut sector),
             Err(BlockRegistryError::NotFound)
+        );
+    }
+
+    #[test]
+    fn read_only_registration_allows_reads_and_rejects_writes() {
+        let device = Box::leak(Box::new(MemoryBlock {
+            bytes: vec![0x5a; 4096],
+        }));
+        let mut registry = BlockDeviceRegistry::<1>::new();
+        registry.register_with_mode(1, device, true).unwrap();
+        let mut sector = [0; 512];
+        registry.read(1, 0, &mut sector).unwrap();
+        assert_eq!(sector[0], 0x5a);
+        assert_eq!(
+            registry.write(1, 0, &[0; 512]),
+            Err(BlockRegistryError::ReadOnly)
+        );
+    }
+
+    #[test]
+    fn writes_are_read_back_from_the_registered_device() {
+        let device = Box::leak(Box::new(MemoryBlock {
+            bytes: vec![0; 4096],
+        }));
+        let mut registry = BlockDeviceRegistry::<1>::new();
+        registry.register(1, device).unwrap();
+        let written = [0xa5; 512];
+        registry.write(1, 3, &written).unwrap();
+        registry.flush(1).unwrap();
+        let mut read_back = [0; 512];
+        registry.read(1, 3, &mut read_back).unwrap();
+        assert_eq!(read_back, written);
+    }
+
+    #[test]
+    fn rejects_transfer_length_and_lba_overflow_before_device_io() {
+        let device = Box::leak(Box::new(MemoryBlock {
+            bytes: vec![0; 4096],
+        }));
+        let mut registry = BlockDeviceRegistry::<1>::new();
+        registry.register(1, device).unwrap();
+        let mut invalid_buffer = [0; 511];
+        assert_eq!(
+            registry.read(1, 0, &mut invalid_buffer),
+            Err(BlockRegistryError::InvalidBuffer)
+        );
+        let mut sector = [0; 512];
+        assert_eq!(
+            registry.read(1, u64::MAX, &mut sector),
+            Err(BlockRegistryError::OutOfRange)
         );
     }
 }

@@ -63,7 +63,7 @@ impl<'a> Fat32Volume<'a> {
         read_only: bool,
     ) -> Result<Self, Fat32Error> {
         let info = device.identify()?;
-        if info.block_size != 512 {
+        if info.block_size != 512 || info.block_count == 0 || partition_lba >= info.block_count {
             return Err(Fat32Error::InvalidGeometry);
         }
         let mut boot = [0u8; 512];
@@ -87,6 +87,8 @@ impl<'a> Fat32Volume<'a> {
         let root_cluster = u32::from_le_bytes([boot[44], boot[45], boot[46], boot[47]]);
         if bytes_per_sector != 512
             || sectors_per_cluster == 0
+            || !sectors_per_cluster.is_power_of_two()
+            || sectors_per_cluster > 64
             || reserved == 0
             || fat_count == 0
             || sectors_per_fat == 0
@@ -95,8 +97,16 @@ impl<'a> Fat32Volume<'a> {
         {
             return Err(Fat32Error::InvalidBootSector);
         }
-        let first_data_sector =
-            reserved as u64 + (fat_count as u64).saturating_mul(sectors_per_fat as u64);
+        let partition_end = partition_lba
+            .checked_add(total_sectors as u64)
+            .filter(|end| *end <= info.block_count)
+            .ok_or(Fat32Error::InvalidGeometry)?;
+        let fat_area_sectors = (fat_count as u64)
+            .checked_mul(sectors_per_fat as u64)
+            .ok_or(Fat32Error::InvalidGeometry)?;
+        let first_data_sector = (reserved as u64)
+            .checked_add(fat_area_sectors)
+            .ok_or(Fat32Error::InvalidGeometry)?;
         if first_data_sector >= total_sectors as u64 {
             return Err(Fat32Error::InvalidGeometry);
         }
@@ -105,13 +115,27 @@ impl<'a> Fat32Volume<'a> {
             return Err(Fat32Error::InvalidGeometry);
         }
         let cluster_count = (data_sectors / sectors_per_cluster as u64) as u32;
-        if cluster_count < 1 {
+        let last_cluster = cluster_count
+            .checked_add(1)
+            .filter(|cluster| *cluster < 0x0fff_fff0)
+            .ok_or(Fat32Error::InvalidGeometry)?;
+        let fat_capacity_entries = (sectors_per_fat as u64)
+            .checked_mul(bytes_per_sector as u64)
+            .ok_or(Fat32Error::InvalidGeometry)?
+            / 4;
+        if cluster_count < 1
+            || root_cluster > last_cluster
+            || fat_capacity_entries <= last_cluster as u64
+        {
             return Err(Fat32Error::InvalidGeometry);
         }
         let data_start_lba = partition_lba
             .checked_add(first_data_sector)
             .ok_or(Fat32Error::InvalidGeometry)?;
-        if data_start_lba >= partition_lba.saturating_add(info.block_count) {
+        let data_end_lba = data_start_lba
+            .checked_add(data_sectors)
+            .ok_or(Fat32Error::InvalidGeometry)?;
+        if data_start_lba >= partition_end || data_end_lba > partition_end {
             return Err(Fat32Error::ClusterOutOfRange);
         }
         Ok(Self {
@@ -182,53 +206,71 @@ impl<'a> Fat32Volume<'a> {
         if self.read_only {
             return Err(Fat32Error::ReadOnly);
         }
-        if data.len() > u32::MAX as usize {
-            return Err(Fat32Error::InvalidBuffer);
-        }
-        let (parent, name) = split_path(path)?;
-        if self.find_entry(path).is_ok() {
-            return Err(Fat32Error::AlreadyExists);
-        }
-        let cluster = if data.is_empty() {
-            0
-        } else {
-            self.write_cluster_chain(data)?
-        };
-        let parent_cluster = self.resolve_directory(parent)?;
-        self.add_directory_entry(parent_cluster, name, false, cluster, data.len() as u32)
+        let result = (|| {
+            if data.len() > u32::MAX as usize {
+                return Err(Fat32Error::InvalidBuffer);
+            }
+            let (parent, name) = split_path(path)?;
+            self.ensure_path_absent(path)?;
+            let cluster = if data.is_empty() {
+                0
+            } else {
+                self.write_cluster_chain(data)?
+            };
+            let parent_cluster = self.resolve_directory(parent)?;
+            self.add_directory_entry(parent_cluster, name, false, cluster, data.len() as u32)
+        })();
+        self.flush_after_mutation(result)
     }
 
     pub fn delete_file(&mut self, path: &str) -> Result<(), Fat32Error> {
         if self.read_only {
             return Err(Fat32Error::ReadOnly);
         }
-        let (cluster, size, directory) = self.find_entry(path)?;
-        if directory {
-            return Err(Fat32Error::DirectoryExpected);
-        }
-        let (parent, name) = split_path(path)?;
-        let parent_cluster = self.resolve_directory(parent)?;
-        self.mark_directory_entry_deleted(parent_cluster, name)?;
-        if cluster >= 2 {
-            self.free_cluster_chain(cluster)?;
-        }
-        let _ = size;
-        Ok(())
+        let result = (|| {
+            let (cluster, _size, directory) = self.find_entry(path)?;
+            if directory {
+                return Err(Fat32Error::DirectoryExpected);
+            }
+            let (parent, name) = split_path(path)?;
+            let parent_cluster = self.resolve_directory(parent)?;
+            self.mark_directory_entry_deleted(parent_cluster, name)?;
+            if cluster >= 2 {
+                self.free_cluster_chain(cluster)?;
+            }
+            Ok(())
+        })();
+        self.flush_after_mutation(result)
     }
 
     pub fn create_directory(&mut self, path: &str) -> Result<(), Fat32Error> {
         if self.read_only {
             return Err(Fat32Error::ReadOnly);
         }
-        let (parent, name) = split_path(path)?;
-        if self.find_entry(path).is_ok() {
-            return Err(Fat32Error::AlreadyExists);
+        let result = (|| {
+            let (parent, name) = split_path(path)?;
+            self.ensure_path_absent(path)?;
+            let cluster = self.allocate_cluster()?;
+            self.write_fat(cluster, 0x0fff_ffff)?;
+            let parent_cluster = self.resolve_directory(parent)?;
+            self.add_directory_entry(parent_cluster, name, true, cluster, 0)?;
+            self.initialize_directory_cluster(cluster, parent_cluster)
+        })();
+        self.flush_after_mutation(result)
+    }
+
+    fn flush_after_mutation(&mut self, result: Result<(), Fat32Error>) -> Result<(), Fat32Error> {
+        let flush_result = self.device.flush().map_err(Fat32Error::Device);
+        result?;
+        flush_result
+    }
+
+    fn ensure_path_absent(&mut self, path: &str) -> Result<(), Fat32Error> {
+        match self.find_entry(path) {
+            Ok(_) => Err(Fat32Error::AlreadyExists),
+            Err(Fat32Error::NotFound) => Ok(()),
+            Err(error) => Err(error),
         }
-        let cluster = self.allocate_cluster()?;
-        self.write_fat(cluster, 0x0fff_ffff)?;
-        let parent_cluster = self.resolve_directory(parent)?;
-        self.add_directory_entry(parent_cluster, name, true, cluster, 0)?;
-        self.initialize_directory_cluster(cluster, parent_cluster)
     }
 
     fn collect_directory(
@@ -744,6 +786,7 @@ mod tests {
 
     struct MemoryDisk {
         bytes: Vec<u8>,
+        flush_count: usize,
     }
 
     impl BlockDevice for MemoryDisk {
@@ -768,6 +811,7 @@ mod tests {
         }
 
         fn flush(&mut self) -> Result<(), DeviceError> {
+            self.flush_count += 1;
             Ok(())
         }
     }
@@ -781,23 +825,26 @@ mod tests {
         boot[16] = 1;
         boot[19..21].copy_from_slice(&0u16.to_le_bytes());
         boot[32..36].copy_from_slice(&8192u32.to_le_bytes());
-        boot[36..40].copy_from_slice(&32u32.to_le_bytes());
+        boot[36..40].copy_from_slice(&64u32.to_le_bytes());
         boot[44..48].copy_from_slice(&2u32.to_le_bytes());
         boot[510..512].copy_from_slice(&[0x55, 0xaa]);
         boot[82..90].copy_from_slice(b"FAT32   ");
         bytes[512..1024][0..4].copy_from_slice(&0x0fff_fff8u32.to_le_bytes());
         bytes[512..1024][4..8].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
         bytes[512..1024][8..12].copy_from_slice(&0x0fff_ffffu32.to_le_bytes());
-        bytes[(33 * 512)..(34 * 512)].fill(0);
-        bytes[(33 * 512)..(34 * 512)][0] = 0;
-        MemoryDisk { bytes }
+        bytes[(65 * 512)..(66 * 512)].fill(0);
+        bytes[(65 * 512)..(66 * 512)][0] = 0;
+        MemoryDisk {
+            bytes,
+            flush_count: 0,
+        }
     }
 
     #[test]
     fn mounts_and_creates_reads_and_deletes_a_file() {
         let mut disk = make_fat32_disk();
         let mut volume = Fat32Volume::mount(&mut disk, 0, false).unwrap();
-        assert_eq!(volume.cluster_count(), 8159);
+        assert_eq!(volume.cluster_count(), 8127);
         volume.create_file("/hello.txt", b"Hello NepOS").unwrap();
         let mut entries = [None; 64];
         volume
@@ -815,6 +862,22 @@ mod tests {
     }
 
     #[test]
+    fn filesystem_changes_remain_visible_after_remounting_the_same_device() {
+        let mut disk = make_fat32_disk();
+        {
+            let mut volume = Fat32Volume::mount(&mut disk, 0, false).unwrap();
+            volume
+                .create_file("/persist.txt", b"fixture persistence")
+                .unwrap();
+        }
+        assert_eq!(disk.flush_count, 1);
+        let mut remounted = Fat32Volume::mount(&mut disk, 0, false).unwrap();
+        let mut output = [0; 32];
+        let bytes_read = remounted.read_file("/persist.txt", &mut output).unwrap();
+        assert_eq!(&output[..bytes_read], b"fixture persistence");
+    }
+
+    #[test]
     fn creates_directory_and_rejects_read_only_writes() {
         let mut disk = make_fat32_disk();
         let mut volume = Fat32Volume::mount(&mut disk, 0, false).unwrap();
@@ -824,6 +887,21 @@ mod tests {
         assert_eq!(
             read_only.create_file("/blocked.txt", b"x"),
             Err(Fat32Error::ReadOnly)
+        );
+    }
+
+    #[test]
+    fn mount_rejects_partitions_and_volume_extents_outside_the_device() {
+        let mut disk = make_fat32_disk();
+        assert_eq!(
+            Fat32Volume::mount(&mut disk, 8192, true).err(),
+            Some(Fat32Error::InvalidGeometry)
+        );
+
+        disk.bytes[32..36].copy_from_slice(&8193u32.to_le_bytes());
+        assert_eq!(
+            Fat32Volume::mount(&mut disk, 0, true).err(),
+            Some(Fat32Error::InvalidGeometry)
         );
     }
 }
