@@ -524,11 +524,13 @@ fn report_pci(boot_info: &BootInfo<'_>) {
                 Ok(mut block_device) => match block_device.identify() {
                     Ok(info) => {
                         kprintln!(
-                                "VirtIO Block initialized: {} sectors, {} bytes/sector, read-only={}, flush={}",
+                                "VirtIO Block initialized: {} sectors, {} bytes/sector, read-only={}, flush={}, interrupt={:?}, queue={:?}",
                                 info.block_count,
                                 info.block_size,
                                 block_device.is_read_only(),
-                                block_device.flush_supported()
+                                block_device.flush_supported(),
+                                block_device.interrupt_mode(),
+                                block_device.queue_status()
                             );
                         if let Some(mode) = storage_test_mode {
                             match run_virtio_storage_test(&mut block_device, mode, info) {

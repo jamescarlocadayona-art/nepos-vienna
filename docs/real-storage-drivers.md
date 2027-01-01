@@ -27,19 +27,22 @@ rejected. ECAM configuration writes are not implemented.
 The driver discovers modern VirtIO PCI common, notify, ISR, and device
 configuration capabilities; validates regions against sized BARs; negotiates
 `VIRTIO_F_VERSION_1`, the read-only feature, and flush where offered; and
-configures a single split virtqueue. A bounded polling path submits descriptor
-chains and checks used-ring completion, response status, and transfer length.
-DMA queue, request, and bounce-buffer allocations are page-aligned, zeroed,
-and checked against a device-address ceiling. Request buffers are synchronized
-with CPU/device fences. Interrupt-driven completion and IOMMU mappings are not
-implemented.
+configures a split virtqueue with bounded descriptor/request slots. A polling
+path submits descriptor chains and checks used-ring completion, response status,
+and transfer length. MSI-X, MSI, and legacy INTx configuration is selected
+when available, with polling fallback. ISR acknowledgement is interrupt-side;
+completion processing remains in the bounded request path. IOMMU mappings are
+not implemented. DMA queue, request, and bounce-buffer allocations are
+page-aligned, zeroed, and checked against a device-address ceiling.
 
 Sector transfers accept non-empty, 512-byte-aligned buffers, enforce device
 capacity bounds, split large transfers, and reject writes for read-only
 devices. Flush is available only if negotiated. Failed requests, malformed
 completion records, and timeouts are reported; a failed queue is taken out of
-service rather than silently reused. Reset/reinitialization recovery is not
-implemented.
+service rather than silently reused. Device reset clears queue indices,
+active request slots, and descriptor DMA state, then can re-run transport
+reinitialization. Stale or duplicate completions are rejected rather than
+reported as successful writes.
 
 ## Filesystem integration
 
@@ -68,16 +71,21 @@ test plan, such as queue exhaustion, injected I/O errors, or device reset.
 
 ## Support boundaries
 
-- Implemented and QEMU-tested: modern PCI VirtIO Block initialization,
+- Implemented and previously QEMU-tested: modern PCI VirtIO Block initialization,
   capacity, sector read/write, flush, and the FAT32 persistence scenario
   described above.
+- Implemented by this phase: MSI-X/MSI/INTx configuration with polling fallback,
+  bounded request-slot tracking, interrupt ISR acknowledgement, and reset
+  clearing for transport reinitialization.
 - Implemented but not exhaustively fault-tested: PCI BAR sizing/restoration,
   capability validation, bounds checks, and DMA address checks.
 - Existing software support: MBR/GPT parsing and FAT32 operations through the
   common block-device interface.
-- Not implemented: legacy VirtIO, AHCI, NVMe, USB Mass Storage, interrupt
-  completion, IOMMU support, automatic persistent-volume mounting, and
-  controller reset/recovery.
+- QEMU-verified: MSI-X interrupt completion/acknowledgement in the modern
+  QEMU VirtIO PCI configuration. MSI and INTx configuration are implemented
+  but not separately verified in this checkout.
+- Not implemented: legacy VirtIO, AHCI, NVMe, USB Mass Storage, IOMMU support,
+  automatic persistent-volume mounting, and physical-device health reporting.
 - Not tested: physical storage hardware or physical-disk writes.
 - No NTFS, exFAT, SMART, temperature, or physical-device health support is
   claimed.

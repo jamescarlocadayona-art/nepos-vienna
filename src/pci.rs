@@ -78,6 +78,8 @@ pub struct PciCapabilities {
     pub interrupt_pin: Option<u8>,
     pub msi: bool,
     pub msix: bool,
+    pub msi_offset: Option<u16>,
+    pub msix_offset: Option<u16>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -356,8 +358,14 @@ pub fn read_capabilities<A: ConfigAccess>(
         visited[pointer as usize] = true;
         let capability = access.read_u32(device.address, pointer as u16)?;
         match capability as u8 {
-            0x05 => capabilities.msi = true,
-            0x11 => capabilities.msix = true,
+            0x05 => {
+                capabilities.msi = true;
+                capabilities.msi_offset = Some(pointer as u16);
+            }
+            0x11 => {
+                capabilities.msix = true;
+                capabilities.msix_offset = Some(pointer as u16);
+            }
             _ => {}
         }
         pointer = (capability >> 8) as u8;
@@ -771,6 +779,8 @@ mod tests {
                 interrupt_pin: Some(1),
                 msi: true,
                 msix: true,
+                msi_offset: Some(0x40),
+                msix_offset: Some(0x48),
             })
         );
     }

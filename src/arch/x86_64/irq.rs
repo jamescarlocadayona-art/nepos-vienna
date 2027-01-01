@@ -27,6 +27,7 @@ pub enum IrqError {
 static PIC_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static PIC_MASKS: AtomicU16 = AtomicU16::new(u16::MAX);
 static HANDLERS: [AtomicUsize; 16] = [const { AtomicUsize::new(0) }; 16];
+static MSI_HANDLER: AtomicUsize = AtomicUsize::new(0);
 
 pub fn init_pic() -> Result<(), IrqError> {
     if PIC_INITIALIZED.load(Ordering::Acquire) {
@@ -126,6 +127,31 @@ pub fn dispatch(irq: u8, frame: &mut InterruptFrame) {
     let handler: IrqHandler = unsafe { core::mem::transmute(pointer) };
     handler(frame);
     send_eoi(irq);
+}
+
+pub fn register_msi(handler: IrqHandler) -> Result<(), IrqError> {
+    let pointer = handler as *const () as usize;
+    MSI_HANDLER
+        .compare_exchange(0, pointer, Ordering::AcqRel, Ordering::Acquire)
+        .map_err(|_| IrqError::HandlerAlreadyRegistered)?;
+    Ok(())
+}
+
+pub fn unregister_msi() -> Result<(), IrqError> {
+    if MSI_HANDLER.swap(0, Ordering::AcqRel) == 0 {
+        return Err(IrqError::HandlerNotRegistered);
+    }
+    Ok(())
+}
+
+pub fn dispatch_msi(frame: &mut InterruptFrame) {
+    let pointer = MSI_HANDLER.load(Ordering::Acquire);
+    if pointer == 0 {
+        return;
+    }
+    // SAFETY: register_msi stores only a valid C-ABI function pointer.
+    let handler: IrqHandler = unsafe { core::mem::transmute(pointer) };
+    handler(frame);
 }
 
 fn unmask(irq: u8) {

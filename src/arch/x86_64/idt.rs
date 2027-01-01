@@ -135,6 +135,7 @@ core::arch::global_asm!(
     "IRQ_STUB 45",
     "IRQ_STUB 46",
     "IRQ_STUB 47",
+    "IRQ_STUB 48",
     "interrupt_common:",
     "cld",
     "push rax",
@@ -197,6 +198,7 @@ unsafe extern "C" {
     fn interrupt_stub_45();
     fn interrupt_stub_46();
     fn interrupt_stub_47();
+    fn interrupt_stub_48();
 }
 
 pub fn init() {
@@ -220,6 +222,7 @@ pub fn init() {
         interrupt_stub_46 as *const () as usize,
         interrupt_stub_47 as *const () as usize,
     ];
+    let msi_stub = interrupt_stub_48 as *const () as usize;
     // SAFETY: Boot entry disabled interrupts; all other vectors have a terminal fallback and
     // PIC vectors 32-47 have normalized stubs that return with iretq.
     unsafe {
@@ -233,6 +236,7 @@ pub fn init() {
         for (index, handler) in irq_stubs.iter().enumerate() {
             (*idt)[32 + index] = IdtEntry::new(*handler);
         }
+        (*idt)[48] = IdtEntry::new(msi_stub);
         let pointer = DescriptorTablePointer {
             limit: (core::mem::size_of::<[IdtEntry; 256]>() - 1) as u16,
             base: idt as u64,
@@ -251,6 +255,10 @@ pub unsafe extern "C" fn interrupt_dispatch(
     let frame = unsafe { &mut *frame };
     if (32..48).contains(&vector) {
         irq::dispatch((vector - 32) as u8, frame);
+        return;
+    }
+    if vector == 48 {
+        irq::dispatch_msi(frame);
         return;
     }
     crate::kernel::fatal_exception(vector, error_code, frame.instruction_pointer);

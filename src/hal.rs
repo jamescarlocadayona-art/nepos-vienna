@@ -105,6 +105,10 @@ impl MmioWindow {
         self.length
     }
 
+    pub const fn as_ptr(&self) -> *mut u8 {
+        self.base.as_ptr()
+    }
+
     pub fn write_u32(&mut self, offset: usize, value: u32) -> Result<(), HalError> {
         let pointer = self.access_pointer(offset, core::mem::size_of::<u32>(), 4)?;
         // SAFETY: Construction requires a mapped device range and access_pointer checks bounds

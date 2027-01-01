@@ -149,6 +149,13 @@ def main() -> None:
                 raise SystemExit(
                     f"VirtIO {mode} boot failed: QEMU exit {result_code}"
                 )
+            for line in output.splitlines():
+                if (
+                    "VirtIO Block initialized:" in line
+                    or "VirtIO test:" in line
+                    or "storage:" in line
+                ):
+                    print(line)
             print(f"VirtIO {mode} and complete-QEMU-restart persistence check passed")
 
 

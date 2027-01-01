@@ -17,6 +17,14 @@ foundation does not provide IOMMU mappings or non-coherent cache maintenance.
 AHCI, NVMe, and USB Mass Storage are identified but have no working data-path
 drivers.
 
+Phase 24 work adds bounded per-request DMA/descriptor slots and request
+completion tracking, with reset clearing for queue indices and active slots.
+PCI MSI-X/MSI capability selection and INTx registration are present, and the
+VirtIO ISR is acknowledged from a non-blocking interrupt handler. Completion
+records are still processed in the request path, and polling remains the
+fallback. MSI-X was verified under QEMU; MSI and INTx are implemented but not
+separately verified in this checkout.
+
 VirtIO devices are registered with the bounded block-device registry. The
 registry validates block alignment and capacity, enforces read-only
 registrations, exposes flush, and tracks device removal. The normal live boot
