@@ -4,7 +4,7 @@
 
 Limine loads the x86_64 ELF and provides the memory map, higher-half direct map (HHDM), and four-level paging mode. Optional Limine requests collect the RSDP and framebuffer. `_start` establishes the Rust entry call. Initialization order is: serial diagnostics; validate required boot responses; initialize physical frame metadata and the fixed early heap; install GDT and IDT; detect CPU capabilities and enable NX only when supported; remap and mask the legacy PIC; report hardware metadata; if a supported framebuffer is available, initialize the polled PS/2 input path and enter the software desktop loop. If the framebuffer or input controller is unavailable, the kernel reports the limitation and halts.
 
-Limine is selected for both legacy BIOS and UEFI. The repository did not contain a bootloader, build configuration, or existing kernel. The project has not yet been boot-tested under either firmware path.
+Limine is selected for both legacy BIOS and UEFI. The generated ISO has been boot-tested with QEMU SeaBIOS and OVMF UEFI; both firmware paths reached desktop initialization at 1280x800. This does not verify physical hardware or PS/2 interaction.
 
 ## Modules
 
@@ -72,10 +72,10 @@ Limine is selected for both legacy BIOS and UEFI. The repository did not contain
 - The storage registry validates block sizes and byte ranges before calling a `BlockDevice`. MBR parsing is signature-checked and GPT parsing validates header, entry-size, entry-count, and usable LBA ranges. Partition parsing does not read or write real disks without a hardware-backed block device.
 - FAT32 mount, cluster-chain read/write, 8.3 directory operations, file create/read/delete, directory create, and free-cluster reporting use a bounded implementation and fixture disks. FAT32 LFN reconstruction, timestamps, journaling, crash recovery, and native NepOSFS remain incomplete. exFAT, ext2, and NTFS compatibility are not implemented.
 - The VFS mount table normalizes absolute paths and rejects `..` mount escape, longest-prefix mount lookup, read/write handles, mount capacity, and owner checks. It does not provide persistent mounted volumes or an active Explorer data source until a real filesystem and block driver are connected.
-- The PS/2 path polls the 8042 controller for translated set-1 keyboard input and optional mouse packets. It does not generate synthetic input. The PIC remains masked and local interrupts remain disabled. The driver has compiled but has not been exercised on an emulator or physical device.
+- The PS/2 path polls the 8042 controller for translated set-1 keyboard input and optional mouse packets. It does not generate synthetic input. The PIC remains masked and local interrupts remain disabled. Controller initialization ran during the QEMU desktop boots, but keyboard/mouse event handling has not been exercised; physical devices remain unverified.
 - Network, battery, and volume indicators are interfaces only and display unavailable status without a corresponding device/service. The power menu reports that system power control is unavailable; ACPI shutdown/reboot is not implemented.
 - The driver framework reserves declared resources and manages driver lifecycle, but storage, USB, SATA/AHCI, and NVMe hardware drivers remain contracts only.
-- The kernel enters the desktop only when a validated framebuffer and working PS/2 keyboard initialization are available. QEMU, Limine, and `xorriso` were unavailable in the implementation environment. Host tests and the bare-metal build pass, but desktop boot, input behavior, and graphics performance on QEMU or physical hardware remain unverified.
+- The kernel enters the desktop only when a validated framebuffer and working PS/2 keyboard initialization are available. The ISO reached this path under QEMU with SeaBIOS and OVMF UEFI and emitted the expected desktop-startup message over COM1. Input behavior and graphics performance were not tested; physical hardware remains unverified.
 
 ## Deferred work
 

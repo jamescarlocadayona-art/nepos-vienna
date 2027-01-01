@@ -20,7 +20,7 @@ SECTIONS
         *(.text .text.*)
     } :text
 
-    .limine_requests ALIGN(8) : AT(ADDR(.limine_requests) - KERNEL_VMA + KERNEL_LMA) {
+    .limine_requests ALIGN(4K) : AT(ADDR(.limine_requests) - KERNEL_VMA + KERNEL_LMA) {
         KEEP(*(.limine_requests_start))
         KEEP(*(.limine_requests))
         KEEP(*(.limine_requests_end))

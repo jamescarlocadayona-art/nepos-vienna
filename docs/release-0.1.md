@@ -15,13 +15,17 @@ host-tested code from features that still need platform support.
   machine compatibility list. The QEMU examples use 256 MiB as a test
   configuration, not as a published minimum.
 - The existing `make iso` target stages the kernel and Limine BIOS/UEFI boot
-  images into a hybrid boot ISO. No ISO was generated or boot-verified in the
-  Phase 20 environment because Limine and `xorriso` were unavailable.
+  images into a hybrid boot ISO. An ISO generated with Limine 8.7.0 and
+  `xorriso` 1.5.6 was boot-tested with QEMU 8.2.2 under SeaBIOS and OVMF UEFI.
+  Both paths reached the NepOS desktop at 1280x800. This verifies emulator
+  startup only, not physical hardware compatibility or user input.
 
 ## Build and live preview
 
-Install stable Rust with the `x86_64-unknown-none` target, Limine 8.x files,
-`xorriso`, and QEMU for emulator testing:
+Install stable Rust with the `x86_64-unknown-none` target, Limine 8.x files and
+host utility, `xorriso`, and QEMU for emulator testing. If using the Limine
+binary release source, build its Linux host utility with `make -C /path/to/limine`
+before invoking the ISO target:
 
 ```sh
 cargo test --lib --target x86_64-unknown-linux-gnu
@@ -31,9 +35,10 @@ qemu-system-x86_64 -m 256M -cdrom build/nepos.iso -serial stdio
 ```
 
 The ISO boots the kernel directly into the desktop preview when Limine supplies
-the required memory map/HHDM and a usable framebuffer and PS/2 keyboard are
-available. This is not a graphical installer. The current Files app has no
-physical storage driver or mounted filesystem and displays unavailable storage.
+the required memory map/HHDM and a usable framebuffer is available. The tested
+QEMU boots reached desktop initialization; PS/2 interaction was not exercised.
+This is not a graphical installer. The current Files app has no physical
+storage driver or mounted filesystem and displays unavailable storage.
 
 ## Installation, recovery, and firmware
 
@@ -96,6 +101,6 @@ for shipping the notices required by the complete locked dependency graph.
 - For boot diagnostics, connect the serial console to COM1 (`-serial stdio` in
   QEMU). Boot failures and unsupported hardware are reported there; there is no
   graphical recovery/log viewer.
-- QEMU, Limine, and `xorriso` are required for an actual ISO boot test. Host
-  unit tests and a bare-metal build do not establish bootability or hardware
-  compatibility.
+- QEMU, Limine, and `xorriso` are required to reproduce ISO generation and
+  emulator boot testing. The verified QEMU run does not establish physical
+  hardware compatibility or validate installation/recovery features.
