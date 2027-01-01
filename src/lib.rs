@@ -6,6 +6,7 @@ pub mod memory {
 
 pub mod acpi;
 pub mod applications;
+pub mod assets;
 pub mod audio;
 pub mod cpu;
 pub mod cursor;
@@ -20,4 +21,5 @@ pub mod peripherals;
 pub mod security;
 pub mod services;
 pub mod settings;
+pub mod spotlight;
 pub mod storage;

@@ -9,6 +9,7 @@ use crate::graphics::{
     GraphicsError,
 };
 use crate::settings::SettingsManager;
+use crate::desktop::wallpaper::WallpaperManager;
 
 use super::{
     explorer::{Explorer, NoStorageSource},
@@ -39,6 +40,7 @@ pub struct DesktopShell<'a> {
     context_y: i32,
     shutdown_menu_open: bool,
     settings: SettingsManager<64>,
+    wallpaper_manager: WallpaperManager<32>,
     cursor: CursorManager,
 }
 
@@ -70,6 +72,7 @@ impl<'a> DesktopShell<'a> {
             context_y: 0,
             shutdown_menu_open: false,
             settings: SettingsManager::new(),
+            wallpaper_manager: WallpaperManager::new(),
             cursor: CursorManager::new(),
         })
     }
@@ -96,6 +99,10 @@ impl<'a> DesktopShell<'a> {
 
     pub fn settings_mut(&mut self) -> &mut SettingsManager<64> {
         &mut self.settings
+    }
+
+    pub fn wallpaper_manager(&self) -> &WallpaperManager<32> {
+        &self.wallpaper_manager
     }
 
     pub fn cursor(&self) -> &CursorManager {

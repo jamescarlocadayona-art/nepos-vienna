@@ -151,6 +151,9 @@ pub enum SettingKey {
     CameraAccess,
     MicrophoneAccess,
     NotificationAccess,
+    WallpaperFit,
+    SpotlightEnabled,
+    SpotlightInterval,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -373,7 +376,8 @@ fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), Settings
             | SettingKey::DiagnosticData
             | SettingKey::CameraAccess
             | SettingKey::MicrophoneAccess
-            | SettingKey::NotificationAccess,
+            | SettingKey::NotificationAccess
+            | SettingKey::SpotlightEnabled,
             SettingValue::Boolean(_),
         ) => Ok(()),
         (
@@ -391,7 +395,9 @@ fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), Settings
             | SettingKey::PointerSpeed
             | SettingKey::PointerAcceleration
             | SettingKey::ScrollSpeed
-            | SettingKey::CursorTheme,
+            | SettingKey::CursorTheme
+            | SettingKey::WallpaperFit
+            | SettingKey::SpotlightInterval,
             SettingValue::Unsigned(value),
         ) => match key {
             SettingKey::MasterVolume | SettingKey::MicrophoneVolume => {
@@ -432,6 +438,13 @@ fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), Settings
                 }
             }
             SettingKey::CursorTheme => {
+                if value <= 4 {
+                    Ok(())
+                } else {
+                    Err(SettingsError::InvalidValue)
+                }
+            }
+            SettingKey::WallpaperFit | SettingKey::SpotlightInterval => {
                 if value <= 4 {
                     Ok(())
                 } else {

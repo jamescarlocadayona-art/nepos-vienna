@@ -52,6 +52,15 @@ impl AppId {
             Self::SystemInfo => "SYSTEM",
         }
     }
+
+    pub const fn icon_asset(self) -> &'static str {
+        match self {
+            Self::Welcome => "assets/icons/nepos-browser.svg",
+            Self::Files => "assets/icons/nepos-explorer.svg",
+            Self::Settings => "assets/icons/nepos-settings.svg",
+            Self::SystemInfo => "assets/icons/nepos-task-manager.svg",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
