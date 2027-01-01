@@ -1,0 +1,43 @@
+# NepOS Vienna kernel architecture
+
+## Boot and initialization
+
+Limine loads the x86_64 ELF and provides the memory map, higher-half direct map (HHDM), and four-level paging mode. Optional Limine requests collect the RSDP and framebuffer. `_start` establishes the Rust entry call. Initialization order is: serial diagnostics; validate required boot responses; initialize physical frame metadata and the fixed early heap; install GDT and IDT; detect CPU capabilities and enable NX only when supported; remap and mask the legacy PIC; report hardware metadata and initialize the software framebuffer renderer if a supported boot framebuffer is available; halt.
+
+Limine is selected for both legacy BIOS and UEFI. The repository did not contain a bootloader, build configuration, or existing kernel. The project has not yet been boot-tested under either firmware path.
+
+## Modules
+
+- `arch/x86_64`: CPU identification and port I/O, GDT, normalized exception and PIC IRQ stubs, IDT, paging, and legacy PCI configuration access.
+- `boot`: Limine protocol requests and required/optional response access.
+- `acpi`: bounded physical-memory reads through the HHDM; RSDP, RSDT/XSDT, and SDT validation; MADT/FADT/MCFG parsing.
+- `pci`: configuration-access interface and bus/device/function enumeration.
+- `hardware`: Limine memory summary and validated framebuffer metadata.
+- `graphics`: format conversion, alpha/color math, checked RGB framebuffer output, clipped software drawing, bitmap text, BMP decoding, display/output contracts, a dirty-region back buffer, and accelerator/compositor extension points.
+- `hal`: device-resource reservations, checked mapped-MMIO window, port-I/O contract, and driver registration/binding/shutdown lifecycle.
+- `devices`: block, input, PS/2, and USB host-controller contracts.
+- `hardware_runtime`: startup reporting of RAM map, framebuffer metadata, ACPI tables, and PCI devices.
+- `memory/physical`: frame allocation restricted to firmware-declared usable memory.
+- `memory/heap`: bounded early heap with alignment, split, coalesce, and invalid-free checks.
+- `drivers/serial`: COM1 output for early boot diagnostics.
+- `kernel`: panic path and startup sequence.
+- `task`: process/task metadata foundation only; no scheduler or context switching.
+
+## Implemented boundaries and limitations
+
+- CPU identification uses CPUID and reports vendor, family/model/stepping, brand, logical processor count where available, and supported features. Unsupported leaves/features are not assumed.
+- Exception vectors 0-31 have dedicated stubs that normalize CPU error-code/no-error-code frames. PIC vectors 32-47 have dedicated return stubs. Other vectors use a terminal fallback. The PIC starts fully masked; local interrupts remain disabled, and no handler is registered by the kernel startup path.
+- PCI enumeration scans segment 0 through legacy configuration mechanism 1 and reads the standard 256-byte config space. MCFG is parsed; an ECAM accessor exists for a caller-provided mapping, but no mapping or extended config-space scan is performed.
+- ACPI checks RSDP and table checksums and bounds before interpreting root, MADT, FADT, and MCFG records. It reports metadata only; APIC, ACPI power management, and interrupt overrides are not activated.
+- The memory report classifies Limine map entries; physical frames are allocated only from `USABLE` ranges. Bootloader-reclaimable and device memory are not reclaimed or remapped.
+- Framebuffer metadata is validated and used through an unsafe adapter that requires the Limine-provided mapping to remain writable and exclusively owned. Pixel formats with 16, 24, and 32 bits per pixel are supported. The adapter initializes the described range with volatile writes before reading pixels.
+- The generic renderer supports clipped pixels, lines, outline/filled rectangles and circles, rounded rectangles, simple shadows, color conversion, alpha blending, bitmap fonts, image blits, and region copies. `SoftwareBackBuffer` provides caller-backed off-screen rendering with dirty-region presentation.
+- The built-in `BasicFont` covers uppercase ASCII letters, digits, space, and selected punctuation; `BitmapFont` accepts caller-owned glyph data. TrueType font loading/rendering is not implemented.
+- BMP decoding is implemented for uncompressed 24/32-bpp images. PNG and JPEG signatures can be detected, but decoding returns `UnsupportedFormat`; no image library dependency was added.
+- Display refresh is unknown from current boot information, dynamic resolution changes return `Unsupported`, and multi-monitor enumeration is not implemented. `GraphicsAccelerator` is an extension interface only; the working implementation is software rendering.
+- The driver framework reserves declared resources and manages driver lifecycle, but no storage, keyboard, mouse, USB, SATA/AHCI, or NVMe hardware drivers are implemented. Their module definitions are contracts only.
+- The kernel draws a minimal graphics initialization status on the first supported bootloader framebuffer. Emulator and physical hardware output remain unverified. QEMU, bootable ISO assembly, exception fault injection, and BIOS/UEFI tests are required before claiming the phases complete.
+
+## Deferred work
+
+APIC/IOAPIC routing, enabling and testing interrupt delivery, timer driver, USB and storage implementations, PS/2 input, ECAM mapping and enumeration, TrueType/PNG/JPEG decoding, dynamic display modes, GPU drivers, multi-monitor support, SMP bring-up, reclaiming bootloader memory, dynamic heap growth, scheduler, userspace, reboot coordination, and NepOS service integration remain future work.
