@@ -29,6 +29,7 @@ Limine is selected for both legacy BIOS and UEFI. The repository did not contain
 - `security`: no-std account, permission, credential, and logical-session primitives. Password verifiers use Argon2id v1.3 with 19 MiB default memory cost, per-credential salts from the RDRAND provider, constant-time digest comparison, zeroizing password buffers, and caller-provided zeroized workspace.
 - `services`: bounded no-std service lifecycle/dependency manager, capability-gated administrative operations, kernel-only service message broker, volatile scoped configuration, bounded log history, and account-scoped notifications.
 - `storage`: bounded block-device registry, PCI storage-controller classification, MBR/GPT partition parsers, FAT32 volume operations, and mount-table/VFS path/handle contracts.
+- `network`: bounded packet parsers and structures for Ethernet, IPv4, IPv6, ARP, ICMP, UDP and TCP; loopback device, route table, DHCP/DNS state, socket table and firewall rule interfaces. No physical network driver or application syscall integration is present.
 
 ## Implemented boundaries and limitations
 

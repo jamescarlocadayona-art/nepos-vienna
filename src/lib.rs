@@ -11,6 +11,7 @@ pub mod devices;
 pub mod graphics;
 pub mod hal;
 pub mod hardware;
+pub mod network;
 pub mod pci;
 pub mod security;
 pub mod services;
