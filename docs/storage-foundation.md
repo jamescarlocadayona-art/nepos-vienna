@@ -1,45 +1,42 @@
 # NepOS storage foundation
 
-The kernel has a legacy PCI configuration-space enumerator and classifies
-detected IDE-compatible, AHCI, NVMe, VirtIO block, and UHCI/OHCI/EHCI/xHCI
-devices. USB host controllers are not USB mass-storage devices. Boot diagnostics
-show controller PCI identities and explicitly state that no storage driver or
-sector I/O is active.
+The kernel enumerates PCI storage controllers and recognizes IDE-compatible,
+AHCI, NVMe, VirtIO Block, and USB host-controller classes. It supports
+serialized PCI configuration mechanism 1 reads and writes, including
+validated BAR sizing and restoration. BAR mapping is limited to validated
+memory BAR regions, which are mapped uncached for device access. ECAM writes
+and comprehensive PCI resource reservation are not implemented.
 
-The read-only PCI probe decodes relevant BAR values and reports the current
-bus-master-enable bit, legacy interrupt line/pin, and MSI/MSI-X capability-list
-entries. It does not size or reserve BARs, map registers, configure interrupts,
-or establish that DMA is safe to use.
+The modern PCI VirtIO Block driver connects the existing block-device
+abstraction to one polling split virtqueue. It negotiates the modern
+`VIRTIO_F_VERSION_1` feature, reports capacity and read-only state, uses
+bounded sector transfers with checked LBA ranges, and supports flush when the
+device offers it. Queue/request/bounce buffers use contiguous, page-aligned
+DMA allocations below the configured device-address limit. The current DMA
+foundation does not provide IOMMU mappings or non-coherent cache maintenance.
+AHCI, NVMe, and USB Mass Storage are identified but have no working data-path
+drivers.
 
-VirtIO PCI vendor capabilities are now parsed read-only, with bounds checks for
-the capability chain and each region descriptor. A contiguous page-aligned DMA
-allocator reserves zeroed usable physical memory below a caller-provided
-address ceiling and exposes its HHDM CPU pointer and device physical address.
-These are shared foundations only: BAR sizing and uncached MMIO mapping,
-VirtIO feature negotiation/queues, IOMMU support, and controller-backed I/O
-remain unimplemented.
-
-The block-device API and bounded registry can issue sector reads/writes through
-an injected `BlockDevice`, validate block-aligned buffers and LBA ranges,
-expose identified capacity, reject writes for read-only registrations, flush,
-and record removal. Tests exercise these rules against in-memory mock devices;
-they do not demonstrate hardware block I/O. There is no AHCI, NVMe, USB Mass
-Storage, or VirtIO block driver, interrupt handler, BAR mapping, controller
-reset, or hardware I/O timeout implementation.
+VirtIO devices are registered with the bounded block-device registry. The
+registry validates block alignment and capacity, enforces read-only
+registrations, exposes flush, and tracks device removal. The normal live boot
+does not mount or modify a volume automatically.
 
 Partition parsing supports primary MBR entries and primary GPT entry tables.
-Bounded parser variants validate partition extents against a supplied device
-capacity. GPT parsing checks the header and partition-entry CRC32 values and
-requires a protective MBR. Parsing is read-only; partition-table editing and
-backup-GPT recovery are not implemented.
+Bounded parsing checks partition extents against reported device capacity;
+GPT checks its header and partition-entry CRC32 values and requires a
+protective MBR. Partition-table editing and backup-GPT recovery are not
+implemented.
 
-The FAT32 implementation reads and writes through the existing `BlockDevice`
-trait, validates the BPB cluster/FAT geometry and declared volume extent against
-the detected device capacity, and requests a device flush after mutating
-operations. Current tests use an in-memory FAT32 fixture, not a physical or
-QEMU block device; they do not establish controller-backed FAT32 support or
-reboot persistence. There is no persistent system volume or automatic mount.
+FAT32 reads and writes through `BlockDevice`, validates BPB geometry and
+volume bounds, and requests a device flush after mutating operations. In
+addition to in-memory unit coverage, `tools/test-virtio-block.py` runs a
+disposable QEMU VirtIO disk through two separate QEMU processes. The verified
+scenario includes sector write/readback and flush, FAT32 file create/read,
+restart persistence, and file deletion. This does not constitute physical
+hardware testing and does not cover every planned injected failure case.
 
-The live system therefore remains independent of disks: no partition table or
-filesystem is mounted or modified during boot. NTFS, exFAT, SMART, device
-temperature, and physical-disk health reporting are unavailable.
+Automated destructive tests use generated virtual images only. No test
+formats, repartitions, or writes to physical disks. NTFS, exFAT, SMART,
+temperature, device health reporting, automatic persistent-system-volume
+mounting, and filesystem recovery are unavailable.

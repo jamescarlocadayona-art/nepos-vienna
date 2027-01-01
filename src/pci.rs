@@ -24,6 +24,7 @@ pub enum PciError {
     InvalidFunctionNumber,
     InvalidRegisterOffset,
     InvalidBar,
+    WriteUnsupported,
     InvalidCapabilityList,
     InvalidVirtioCapabilityLength,
     InvalidVirtioRegion,
@@ -34,6 +35,19 @@ pub enum PciError {
 
 pub trait ConfigAccess {
     fn read_u32(&mut self, address: PciAddress, offset: u16) -> Result<u32, PciError>;
+
+    fn write_u32(
+        &mut self,
+        _address: PciAddress,
+        _offset: u16,
+        _value: u32,
+    ) -> Result<(), PciError> {
+        Err(PciError::WriteUnsupported)
+    }
+
+    fn write_command(&mut self, _address: PciAddress, _command: u16) -> Result<(), PciError> {
+        Err(PciError::WriteUnsupported)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -49,6 +63,12 @@ pub struct PciBar {
     pub kind: PciBarKind,
     pub base: u64,
     pub prefetchable: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SizedPciBar {
+    pub bar: PciBar,
+    pub size: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -208,6 +228,97 @@ pub fn read_bar<A: ConfigAccess>(
         base,
         prefetchable,
     }))
+}
+
+pub fn probe_bar_size<A: ConfigAccess>(
+    access: &mut A,
+    device: &PciDevice,
+    index: u8,
+) -> Result<Option<SizedPciBar>, PciError> {
+    let bar_count = match device.header_type & 0x7f {
+        0x00 => 6,
+        0x01 => 2,
+        0x02 => 1,
+        _ => return Err(PciError::InvalidBar),
+    };
+    if index >= bar_count {
+        return Err(PciError::InvalidBar);
+    }
+    let offset = 0x10 + index as u16 * 4;
+    if index > 0 {
+        let previous = access.read_u32(device.address, offset - 4)?;
+        if previous & 1 == 0 && (previous >> 1) & 3 == 2 {
+            return Err(PciError::InvalidBar);
+        }
+    }
+    let original_low = access.read_u32(device.address, offset)?;
+    if original_low == 0 || original_low == u32::MAX {
+        return Ok(None);
+    }
+    let io_bar = original_low & 1 != 0;
+    let memory_type = (original_low >> 1) & 3;
+    if !io_bar && matches!(memory_type, 1 | 3) {
+        return Err(PciError::InvalidBar);
+    }
+    let wide = !io_bar && memory_type == 2;
+    if wide && index + 1 >= bar_count {
+        return Err(PciError::InvalidBar);
+    }
+    let original_high = if wide {
+        Some(access.read_u32(device.address, offset + 4)?)
+    } else {
+        None
+    };
+    let base_bar = read_bar(access, device, index)?.ok_or(PciError::InvalidBar)?;
+    let command = access.read_u32(device.address, 0x04)? as u16;
+
+    let sizing = (|| {
+        access.write_command(device.address, command & !0x7)?;
+        access.write_u32(device.address, offset, u32::MAX)?;
+        if wide {
+            access.write_u32(device.address, offset + 4, u32::MAX)?;
+        }
+        let mask_low = access.read_u32(device.address, offset)?;
+        let mask_high = if wide {
+            access.read_u32(device.address, offset + 4)?
+        } else {
+            0
+        };
+        let size = if io_bar {
+            let mask = mask_low & !0x3;
+            u64::from((!mask).wrapping_add(1))
+        } else if wide {
+            let mask = (u64::from(mask_high) << 32) | u64::from(mask_low & !0xf);
+            mask.wrapping_neg()
+        } else {
+            let mask = mask_low & !0xf;
+            u64::from((!mask).wrapping_add(1))
+        };
+        if size < 4 || !size.is_power_of_two() || base_bar.base % size != 0 {
+            return Err(PciError::InvalidBar);
+        }
+        Ok(Some(SizedPciBar {
+            bar: base_bar,
+            size,
+        }))
+    })();
+
+    let restore_high = match original_high {
+        Some(value) => access.write_u32(device.address, offset + 4, value),
+        None => Ok(()),
+    };
+    let restore_low = access.write_u32(device.address, offset, original_low);
+    let restore_command = access.write_command(device.address, command);
+    let restore_high_error = restore_high.err();
+    let restore_low_error = restore_low.err();
+    let restore_command_error = restore_command.err();
+    if let Some(error) = restore_high_error
+        .or(restore_low_error)
+        .or(restore_command_error)
+    {
+        return Err(error);
+    }
+    sizing
 }
 
 pub fn read_capabilities<A: ConfigAccess>(
@@ -535,6 +646,107 @@ mod tests {
             read_bar(&mut config, &probe_device(), 6),
             Err(PciError::InvalidBar)
         );
+    }
+
+    struct BarSizingConfig {
+        command: u16,
+        low: u32,
+        high: u32,
+        mask_low: u32,
+        mask_high: u32,
+        sizing_low: bool,
+        sizing_high: bool,
+    }
+
+    impl ConfigAccess for BarSizingConfig {
+        fn read_u32(&mut self, _address: PciAddress, offset: u16) -> Result<u32, PciError> {
+            Ok(match offset {
+                0x04 => u32::from(self.command),
+                0x10 if self.sizing_low => self.mask_low,
+                0x10 => self.low,
+                0x14 if self.sizing_high => self.mask_high,
+                0x14 => self.high,
+                _ => return Err(PciError::InvalidRegisterOffset),
+            })
+        }
+
+        fn write_u32(
+            &mut self,
+            _address: PciAddress,
+            offset: u16,
+            value: u32,
+        ) -> Result<(), PciError> {
+            match offset {
+                0x10 => self.sizing_low = value == u32::MAX,
+                0x14 => self.sizing_high = value == u32::MAX,
+                _ => return Err(PciError::InvalidRegisterOffset),
+            }
+            if offset == 0x10 && value != u32::MAX {
+                self.low = value;
+            }
+            if offset == 0x14 && value != u32::MAX {
+                self.high = value;
+            }
+            Ok(())
+        }
+
+        fn write_command(&mut self, _address: PciAddress, command: u16) -> Result<(), PciError> {
+            self.command = command;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn probes_and_restores_32_bit_bar_without_touching_other_registers() {
+        let mut config = BarSizingConfig {
+            command: 0x7,
+            low: 0xfebc_0000,
+            high: 0,
+            mask_low: 0xffff_f000,
+            mask_high: 0,
+            sizing_low: false,
+            sizing_high: false,
+        };
+        assert_eq!(
+            probe_bar_size(&mut config, &probe_device(), 0).unwrap(),
+            Some(SizedPciBar {
+                bar: PciBar {
+                    index: 0,
+                    kind: PciBarKind::Memory32,
+                    base: 0xfebc_0000,
+                    prefetchable: false,
+                },
+                size: 0x1000,
+            })
+        );
+        assert_eq!(config.command, 0x7);
+        assert_eq!(config.low, 0xfebc_0000);
+        assert!(!config.sizing_low);
+    }
+
+    #[test]
+    fn probes_64_bit_bar_size_and_restores_both_halves() {
+        let mut config = BarSizingConfig {
+            command: 0x6,
+            low: 0x0000_0004,
+            high: 0x0000_0012,
+            mask_low: 0xffff_c004,
+            mask_high: 0xffff_ffff,
+            sizing_low: false,
+            sizing_high: false,
+        };
+        let mut device = probe_device();
+        device.header_type = 0;
+        assert_eq!(
+            probe_bar_size(&mut config, &device, 0)
+                .unwrap()
+                .unwrap()
+                .size,
+            0x4000
+        );
+        assert_eq!(config.low, 0x0000_0004);
+        assert_eq!(config.high, 0x0000_0012);
+        assert_eq!(config.command, 0x6);
     }
 
     #[test]

@@ -76,6 +76,55 @@ impl ConfigAccess for LegacyConfigAccess {
             Ok(self.io.read_u32(CONFIG_DATA))
         }
     }
+
+    fn write_u32(&mut self, address: PciAddress, offset: u16, value: u32) -> Result<(), PciError> {
+        validate_legacy_register(address, offset)?;
+        let _guard = LockGuard::acquire();
+        let selector = config_selector(address, offset);
+        // SAFETY: The configuration mechanism 1 selector/data pair is serialized by the lock.
+        unsafe {
+            self.io.write_u32(CONFIG_ADDRESS, selector);
+            self.io.write_u32(CONFIG_DATA, value);
+        }
+        Ok(())
+    }
+
+    fn write_command(&mut self, address: PciAddress, command: u16) -> Result<(), PciError> {
+        validate_legacy_register(address, 0x04)?;
+        let _guard = LockGuard::acquire();
+        let selector = config_selector(address, 0x04);
+        // Writing zero to the status half preserves its write-one-to-clear bits.
+        // SAFETY: The configuration mechanism 1 selector/data pair is serialized by the lock.
+        unsafe {
+            self.io.write_u32(CONFIG_ADDRESS, selector);
+            self.io.write_u32(CONFIG_DATA, u32::from(command));
+        }
+        Ok(())
+    }
+}
+
+fn validate_legacy_register(address: PciAddress, offset: u16) -> Result<(), PciError> {
+    if address.segment != 0 {
+        return Err(PciError::UnsupportedSegment);
+    }
+    if address.device >= 32 {
+        return Err(PciError::InvalidDeviceNumber);
+    }
+    if address.function >= 8 {
+        return Err(PciError::InvalidFunctionNumber);
+    }
+    if offset > 0xfc || offset % 4 != 0 {
+        return Err(PciError::InvalidRegisterOffset);
+    }
+    Ok(())
+}
+
+const fn config_selector(address: PciAddress, offset: u16) -> u32 {
+    0x8000_0000
+        | ((address.bus as u32) << 16)
+        | ((address.device as u32) << 11)
+        | ((address.function as u32) << 8)
+        | offset as u32
 }
 
 pub struct EcamConfigAccess<'a> {

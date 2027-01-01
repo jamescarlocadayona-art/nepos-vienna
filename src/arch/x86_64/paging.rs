@@ -1,5 +1,5 @@
 use core::arch::asm;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::memory::physical;
 
@@ -8,11 +8,16 @@ const ADDRESS_MASK: u64 = 0x000f_ffff_ffff_f000;
 const PRESENT: u64 = 1;
 const WRITABLE: u64 = 1 << 1;
 const USER: u64 = 1 << 2;
+const WRITE_THROUGH: u64 = 1 << 3;
+const CACHE_DISABLE: u64 = 1 << 4;
 const NO_EXECUTE: u64 = 1 << 63;
+const MMIO_WINDOW_BASE: u64 = 0xffff_c000_0000_0000;
+const MMIO_WINDOW_LIMIT: u64 = 0xffff_e000_0000_0000;
 
 static mut HHDM_OFFSET: u64 = 0;
 static HHDM_SET: AtomicBool = AtomicBool::new(false);
 static NX_ENABLED: AtomicBool = AtomicBool::new(false);
+static NEXT_MMIO_OFFSET: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MapError {
@@ -76,7 +81,7 @@ pub fn map_page(virtual_address: u64, physical_address: u64, flags: u64) -> Resu
     if !is_canonical(virtual_address) {
         return Err(MapError::NonCanonicalAddress);
     }
-    if flags & !(WRITABLE | USER | NO_EXECUTE) != 0 {
+    if flags & !(WRITABLE | USER | WRITE_THROUGH | CACHE_DISABLE | NO_EXECUTE) != 0 {
         return Err(MapError::InvalidFlags);
     }
     if flags & NO_EXECUTE != 0 && !NX_ENABLED.load(Ordering::Acquire) {
@@ -113,11 +118,73 @@ pub fn map_page(virtual_address: u64, physical_address: u64, flags: u64) -> Resu
         if core::ptr::read_volatile(leaf) & PRESENT != 0 {
             return Err(MapError::AlreadyMapped);
         }
-        let leaf_flags = PRESENT | (flags & (WRITABLE | USER | NO_EXECUTE));
+        let leaf_flags =
+            PRESENT | (flags & (WRITABLE | USER | WRITE_THROUGH | CACHE_DISABLE | NO_EXECUTE));
         core::ptr::write_volatile(leaf, physical_address | leaf_flags);
         asm!("invlpg [{}]", in(reg) virtual_address, options(nostack, preserves_flags));
     }
     Ok(())
+}
+
+pub fn map_mmio(physical_address: u64, length: usize) -> Result<*mut u8, MapError> {
+    if length == 0 {
+        return Err(MapError::InvalidHhdm);
+    }
+    let physical_base = physical_address & !(PAGE_SIZE - 1);
+    let offset = physical_address - physical_base;
+    let mapped_length = offset
+        .checked_add(u64::try_from(length).map_err(|_| MapError::InvalidHhdm)?)
+        .and_then(|bytes| bytes.checked_add(PAGE_SIZE - 1))
+        .map(|bytes| bytes & !(PAGE_SIZE - 1))
+        .ok_or(MapError::InvalidHhdm)?;
+    let physical_end = physical_base
+        .checked_add(mapped_length)
+        .ok_or(MapError::InvalidHhdm)?;
+    if physical_end == 0 || (physical_end - 1) >> 52 != 0 {
+        return Err(MapError::PhysicalAddressTooHigh);
+    }
+    let virtual_offset = reserve_mmio_range(mapped_length)?;
+    let virtual_base = MMIO_WINDOW_BASE
+        .checked_add(virtual_offset)
+        .ok_or(MapError::NonCanonicalAddress)?;
+    let page_count = mapped_length / PAGE_SIZE;
+    for page in 0..page_count {
+        let virtual_page = virtual_base + page * PAGE_SIZE;
+        let physical_page = physical_base + page as u64 * PAGE_SIZE;
+        if let Err(error) = map_page(
+            virtual_page,
+            physical_page,
+            WRITABLE | WRITE_THROUGH | CACHE_DISABLE,
+        ) {
+            for prior_page in 0..page {
+                let _ = unmap_page(virtual_base + prior_page * PAGE_SIZE);
+            }
+            return Err(error);
+        }
+    }
+    let address = virtual_base
+        .checked_add(offset)
+        .ok_or(MapError::NonCanonicalAddress)?;
+    Ok(address as *mut u8)
+}
+
+fn reserve_mmio_range(length: u64) -> Result<u64, MapError> {
+    loop {
+        let current = NEXT_MMIO_OFFSET.load(Ordering::Acquire);
+        let next = current.checked_add(length).ok_or(MapError::InvalidHhdm)?;
+        let end = MMIO_WINDOW_BASE
+            .checked_add(next)
+            .ok_or(MapError::NonCanonicalAddress)?;
+        if end > MMIO_WINDOW_LIMIT {
+            return Err(MapError::InvalidHhdm);
+        }
+        if NEXT_MMIO_OFFSET
+            .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            return Ok(current);
+        }
+    }
 }
 
 pub fn unmap_page(virtual_address: u64) -> Result<u64, MapError> {

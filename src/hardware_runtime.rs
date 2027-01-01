@@ -1,6 +1,7 @@
 use crate::{boot::BootInfo, kprintln};
 use nepos_kernel::{
     acpi::{self, DirectMapReader},
+    devices::{BlockDevice, DeviceError, StorageInfo},
     graphics::{
         color::Color,
         display::DisplayManager,
@@ -14,14 +15,161 @@ use nepos_kernel::{
     hardware::{FramebufferInfo, MemorySummary},
     network::HardwareCompatibilityRegistry,
     pci,
-    storage::{StorageController, StorageControllerKind},
+    storage::{
+        BlockDeviceRegistry, Fat32Error, Fat32Volume, PartitionKind, PartitionTable,
+        StorageController, StorageControllerKind,
+    },
 };
+
+use crate::drivers::virtio_block::VirtioBlockDevice;
+
+const STORAGE_DEVICE_LIMIT: usize = 8;
+const STORAGE_TEST_FILE: &[u8] = b"etc/nepos/storage-test.conf";
+const STORAGE_TEST_PAYLOAD: &[u8] =
+    b"VirtIO Block persistence verified across a full QEMU restart.";
+static mut STORAGE_REGISTRY: BlockDeviceRegistry<STORAGE_DEVICE_LIMIT> = BlockDeviceRegistry::new();
+static mut VIRTIO_BLOCK_SLOTS: [core::mem::MaybeUninit<VirtioBlockDevice>; STORAGE_DEVICE_LIMIT] =
+    [const { core::mem::MaybeUninit::uninit() }; STORAGE_DEVICE_LIMIT];
+static mut VIRTIO_BLOCK_SLOT_COUNT: usize = 0;
 
 pub fn report(boot_info: &BootInfo<'_>) {
     report_memory(boot_info);
     report_framebuffer(boot_info);
     report_acpi(boot_info);
-    report_pci();
+    report_pci(boot_info);
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StorageTestMode {
+    Write,
+    Verify,
+}
+
+fn parse_storage_test_mode(boot_info: &BootInfo<'_>) -> Result<Option<StorageTestMode>, ()> {
+    let Some(entry) = boot_info
+        .initramfs
+        .find(core::str::from_utf8(STORAGE_TEST_FILE).map_err(|_| ())?)
+    else {
+        return Ok(None);
+    };
+    if entry.kind != nepos_kernel::initramfs::EntryKind::File || !entry.data.is_ascii() {
+        return Err(());
+    }
+    match entry.data {
+        b"mode=write\n" => Ok(Some(StorageTestMode::Write)),
+        b"mode=verify\n" => Ok(Some(StorageTestMode::Verify)),
+        _ => Err(()),
+    }
+}
+
+fn run_virtio_storage_test(
+    device: &mut VirtioBlockDevice,
+    mode: StorageTestMode,
+    info: StorageInfo,
+) -> Result<(), &'static str> {
+    if device.is_read_only() || !device.flush_supported() || info.block_count < 2 {
+        return Err("test requires a writable disk with flush and at least two sectors");
+    }
+    let mut invalid_sector = [0u8; 512];
+    if !matches!(
+        device.read_blocks(info.block_count, &mut invalid_sector),
+        Err(DeviceError::OutOfRange)
+    ) {
+        return Err("out-of-range sector read was not rejected");
+    }
+    if !matches!(
+        device.read_blocks(0, &mut [0u8; 511]),
+        Err(DeviceError::InvalidBuffer)
+    ) {
+        return Err("invalid transfer length was not rejected");
+    }
+    let sector_lba = info.block_count - 1;
+    let mut expected_sector = [0u8; 512];
+    for (index, byte) in expected_sector.iter_mut().enumerate() {
+        *byte = (index as u8).wrapping_mul(37).wrapping_add(0xa5);
+    }
+    let mut actual_sector = [0u8; 512];
+    match mode {
+        StorageTestMode::Write => {
+            kprintln!("VirtIO test: writing sector {}", sector_lba);
+            device
+                .write_blocks(sector_lba, &expected_sector)
+                .map_err(|_| "sector write failed")?;
+            device.flush().map_err(|_| "sector flush failed")?;
+            kprintln!("VirtIO test: sector write and flush completed");
+            device
+                .read_blocks(sector_lba, &mut actual_sector)
+                .map_err(|_| "sector readback failed")?;
+            if actual_sector != expected_sector {
+                return Err("sector readback did not match the written pattern");
+            }
+        }
+        StorageTestMode::Verify => {
+            device
+                .read_blocks(sector_lba, &mut actual_sector)
+                .map_err(|_| "sector persistence read failed")?;
+            if actual_sector != expected_sector {
+                return Err("sector pattern did not persist across restart");
+            }
+        }
+    }
+
+    let mut mbr = [0u8; 512];
+    device
+        .read_blocks(0, &mut mbr)
+        .map_err(|_| "partition-table read failed")?;
+    let table = PartitionTable::parse_mbr_bounded(&mbr, info.block_count)
+        .map_err(|_| "test image has no valid bounded MBR")?;
+    let partition_lba = table
+        .partitions()
+        .find_map(|partition| match partition.kind {
+            PartitionKind::Mbr(0x0b | 0x0c) => Some(partition.start_lba),
+            _ => None,
+        })
+        .ok_or("test image has no FAT32 MBR partition")?;
+    let mut volume =
+        Fat32Volume::mount(device, partition_lba, false).map_err(|_| "FAT32 mount failed")?;
+    kprintln!("VirtIO test: FAT32 mounted at LBA {}", partition_lba);
+    match mode {
+        StorageTestMode::Write => {
+            volume
+                .create_file("/PHASE23.TXT", STORAGE_TEST_PAYLOAD)
+                .map_err(|_| "FAT32 file create or flush failed")?;
+            let mut file_data = [0u8; 128];
+            let length = volume
+                .read_file("/PHASE23.TXT", &mut file_data)
+                .map_err(|_| "FAT32 file readback failed")?;
+            if &file_data[..length] != STORAGE_TEST_PAYLOAD {
+                return Err("FAT32 file content did not match");
+            }
+        }
+        StorageTestMode::Verify => {
+            let mut file_data = [0u8; 128];
+            let length = volume
+                .read_file("/PHASE23.TXT", &mut file_data)
+                .map_err(|_| "persisted FAT32 file read failed")?;
+            if &file_data[..length] != STORAGE_TEST_PAYLOAD {
+                return Err("FAT32 file did not persist across restart");
+            }
+            volume
+                .delete_file("/PHASE23.TXT")
+                .map_err(|_| "FAT32 file deletion or flush failed")?;
+            if !matches!(
+                volume.read_file("/PHASE23.TXT", &mut file_data),
+                Err(Fat32Error::NotFound)
+            ) {
+                return Err("deleted FAT32 file remained visible");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn finish_storage_test(success: bool) -> ! {
+    let exit_code = if success { 0x10 } else { 0x11 };
+    // SAFETY: This port is used only by the explicit test mode with QEMU's isa-debug-exit device.
+    unsafe { crate::arch::x86_64::port::outb(0xf4, exit_code) };
+    crate::arch::x86_64::port::halt()
 }
 
 fn report_memory(boot_info: &BootInfo<'_>) {
@@ -227,7 +375,17 @@ fn report_acpi(boot_info: &BootInfo<'_>) {
     }
 }
 
-fn report_pci() {
+fn report_pci(boot_info: &BootInfo<'_>) {
+    let storage_test_mode = match parse_storage_test_mode(boot_info) {
+        Ok(mode) => mode,
+        Err(()) => {
+            kprintln!("VirtIO test: invalid storage-test.conf");
+            finish_storage_test(false);
+        }
+    };
+    if let Some(mode) = storage_test_mode {
+        kprintln!("VirtIO test: explicit {:?} mode enabled", mode);
+    }
     let mut access = crate::arch::x86_64::pci::LegacyConfigAccess::new();
     let mut network_registry = HardwareCompatibilityRegistry::<32>::new();
     let mut gpu_inventory = GpuInventory::<32>::new();
@@ -275,7 +433,7 @@ fn report_pci() {
         }
         if let Some(controller) = StorageController::from_pci(&device) {
             kprintln!(
-                "storage: {:?} PCI {:02x}:{:02x}.{} {:04x}:{:04x}, status={:?}; no controller driver or sector I/O active",
+                "storage PCI inventory: {:?} PCI {:02x}:{:02x}.{} {:04x}:{:04x}, framework status={:?}",
                 controller.kind,
                 controller.bus,
                 controller.device,
@@ -314,7 +472,7 @@ fn report_pci() {
         let capabilities = pci::read_capabilities(&mut access, &device);
         match (bar, capabilities) {
             (Ok(bar), Ok(capabilities)) => kprintln!(
-                "storage config: PCI {:02x}:{:02x}.{} BAR{}={:?}, bus-master-enabled={}, IRQ line={:?} pin={:?} MSI={} MSI-X={}; BAR size and DMA mapping unavailable",
+                "storage config: PCI {:02x}:{:02x}.{} BAR{}={:?}, bus-master-enabled={}, IRQ line={:?} pin={:?} MSI={} MSI-X={}; driver-specific sizing/mapping may follow",
                 device.address.bus,
                 device.address.device,
                 device.address.function,
@@ -346,7 +504,7 @@ fn report_pci() {
             match pci::read_virtio_pci_capabilities(&mut access, &device) {
                 Ok(Some(regions)) => {
                     kprintln!(
-                        "VirtIO PCI regions: common={:?}, notify={:?}, ISR={:?}, device={:?}, PCI-config={:?}; discovery only, no BAR mapped or driver initialized",
+                        "VirtIO PCI regions: common={:?}, notify={:?}, ISR={:?}, device={:?}, PCI-config={:?}; driver initialization follows",
                         regions.common,
                         regions.notify,
                         regions.isr,
@@ -362,7 +520,91 @@ fn report_pci() {
                     report_raw_virtio_capabilities(&mut access, &device);
                 }
             }
+            match VirtioBlockDevice::initialize(&mut access, &device) {
+                Ok(mut block_device) => match block_device.identify() {
+                    Ok(info) => {
+                        kprintln!(
+                                "VirtIO Block initialized: {} sectors, {} bytes/sector, read-only={}, flush={}",
+                                info.block_count,
+                                info.block_size,
+                                block_device.is_read_only(),
+                                block_device.flush_supported()
+                            );
+                        if let Some(mode) = storage_test_mode {
+                            match run_virtio_storage_test(&mut block_device, mode, info) {
+                                Ok(()) => {
+                                    kprintln!("VirtIO test: {:?} phase passed", mode);
+                                    finish_storage_test(true);
+                                }
+                                Err(error) => {
+                                    kprintln!("VirtIO test: {:?} phase failed: {}", mode, error);
+                                    finish_storage_test(false);
+                                }
+                            }
+                        }
+                        let mut sector0 = [0u8; 512];
+                        match block_device.read_blocks(0, &mut sector0) {
+                            Ok(()) => {
+                                kprintln!("VirtIO Block: sector 0 read completed");
+                                report_partitions(info, &sector0);
+                            }
+                            Err(error) => {
+                                kprintln!("VirtIO Block: sector 0 read failed: {:?}", error);
+                            }
+                        }
+                        if register_virtio_block(block_device).is_err() {
+                            kprintln!("VirtIO Block: device registry rejected the device");
+                        }
+                    }
+                    Err(error) => kprintln!("VirtIO Block identify failed: {:?}", error),
+                },
+                Err(error) => kprintln!("VirtIO Block initialization failed: {:?}", error),
+            }
         }
+    }
+    if storage_test_mode.is_some() {
+        kprintln!("VirtIO test: no usable VirtIO Block device found");
+        finish_storage_test(false);
+    }
+
+    fn report_partitions(info: StorageInfo, mbr: &[u8; 512]) {
+        match PartitionTable::parse_mbr_bounded(mbr, info.block_count) {
+            Ok(table) => {
+                for partition in table.partitions() {
+                    kprintln!(
+                        "VirtIO partition {}: {:?}, LBA {}..{}, read-only discovery",
+                        partition.index,
+                        partition.kind,
+                        partition.start_lba,
+                        partition.start_lba + partition.lba_count
+                    );
+                }
+            }
+            Err(error) => kprintln!("VirtIO partition table unavailable: {:?}", error),
+        }
+    }
+
+    fn register_virtio_block(device: VirtioBlockDevice) -> Result<(), ()> {
+        // SAFETY: Hardware discovery runs once during single-CPU startup, before desktop access.
+        unsafe {
+            let count = &mut *core::ptr::addr_of_mut!(VIRTIO_BLOCK_SLOT_COUNT);
+            if *count == STORAGE_DEVICE_LIMIT {
+                return Err(());
+            }
+            let slots = core::ptr::addr_of_mut!(VIRTIO_BLOCK_SLOTS)
+                .cast::<core::mem::MaybeUninit<VirtioBlockDevice>>();
+            let slot = slots.add(*count);
+            (*slot).write(device);
+            let driver = &mut *(*slot).as_mut_ptr();
+            let read_only = driver.is_read_only();
+            let registry = &mut *core::ptr::addr_of_mut!(STORAGE_REGISTRY);
+            let id = (*count as u32) + 1;
+            registry
+                .register_with_mode(id, driver, read_only)
+                .map_err(|_| ())?;
+            *count += 1;
+        }
+        Ok(())
     }
 
     fn report_raw_virtio_capabilities(

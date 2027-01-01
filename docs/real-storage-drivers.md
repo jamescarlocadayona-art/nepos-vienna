@@ -1,47 +1,83 @@
 # Real storage drivers
 
-## Current status
+## Status
 
-No storage controller driver is implemented. NepOS can enumerate PCI storage
-controllers, decode assigned BAR bases, inspect bus-master/interrupt state, and
-parse modern VirtIO PCI vendor capabilities. Diagnostics do not map BARs,
-enable bus mastering, negotiate VirtIO features, submit commands, or perform
-sector I/O. AHCI, NVMe, USB Mass Storage, and VirtIO Block remain unsupported
-for data access.
+Modern PCI VirtIO Block has a polling driver and is integrated with NepOS's
+`BlockDevice` interface and registry. It has been exercised against a modern
+VirtIO PCI device in QEMU using a disposable raw disk: device initialization,
+capacity identification, sector reads and writes, flush, and read-after-write
+verification succeeded. A separate QEMU process then verified the sector data
+and a FAT32 file after restart, and deleted the file. This is QEMU-backed I/O,
+not physical-hardware testing.
 
-The kernel now has a contiguous, page-aligned DMA allocation primitive backed
-by usable physical memory and the Limine HHDM. Callers provide an alignment and
-exclusive device-address ceiling. Allocations are zeroed, pinned for the
-kernel lifetime, and expose their physical address and CPU pointer. This is a
-shared low-level facility, not proof that any device can safely DMA: there is no
-IOMMU mapping, cache-maintenance interface for non-coherent devices, or DMA
-ownership protocol beyond CPU memory fences.
+The test disk is a generated 10,240-sector MBR/FAT32 image. The test runner
+builds separate write and verify initramfs images, boots QEMU for each phase
+against the same image, and stops the halted test guest after its completion
+marker. Tests do not access physical disks.
 
-Modern VirtIO capability discovery validates the PCI capability chain, region
-kind, BAR index, offset/length arithmetic, and notify capability length. It
-does not validate a region against a sized BAR because PCI BAR sizing and
-mapping have not been implemented. Capability discovery is read-only.
+## PCI and transport
 
-## Architecture and next requirements
+PCI configuration mechanism 1 supports serialized configuration writes and
+safe BAR sizing. BAR probing disables PCI I/O, memory, and bus-master enables
+while probing, then restores the BAR values and command register. Memory BARs
+of 32-bit and 64-bit types are validated before mapping. VirtIO regions are
+mapped as uncached MMIO; BARs that cannot be sized, validated, or mapped are
+rejected. ECAM configuration writes are not implemented.
 
-- The existing `BlockDevice` trait, registry, partition parsers, and FAT32
-  layer provide the software integration points; the registry is not populated
-  from hardware.
-- VirtIO Block still needs safe BAR sizing and uncached MMIO mapping, PCI
-  command-register control, feature negotiation, split-queue management,
-  descriptor ownership, bounded completion timeouts, and a driver lifetime
-  integrated with the block registry.
-- AHCI, NVMe, and USB storage need their respective controller transports,
-  reset/error paths, and real-device command validation.
-- Partition and FAT32 hardware-backed tests must use disposable QEMU images.
-  No physical disk writes are part of automated tests.
+The driver discovers modern VirtIO PCI common, notify, ISR, and device
+configuration capabilities; validates regions against sized BARs; negotiates
+`VIRTIO_F_VERSION_1`, the read-only feature, and flush where offered; and
+configures a single split virtqueue. A bounded polling path submits descriptor
+chains and checks used-ring completion, response status, and transfer length.
+DMA queue, request, and bounce-buffer allocations are page-aligned, zeroed,
+and checked against a device-address ceiling. Request buffers are synchronized
+with CPU/device fences. Interrupt-driven completion and IOMMU mappings are not
+implemented.
 
-## Testing and support claims
+Sector transfers accept non-empty, 512-byte-aligned buffers, enforce device
+capacity bounds, split large transfers, and reject writes for read-only
+devices. Flush is available only if negotiated. Failed requests, malformed
+completion records, and timeouts are reported; a failed queue is taken out of
+service rather than silently reused. Reset/reinitialization recovery is not
+implemented.
 
-PCI VirtIO capability parsing and DMA range allocation arithmetic have unit
-tests. The modern VirtIO PCI capability chain was also discovered in QEMU, and
-the rebuilt ISO reached desktop startup under both BIOS and UEFI QEMU boots.
-These checks do not constitute hardware I/O tests: no sector read/write,
-filesystem mutation, shutdown/restart persistence, or controller reset was
-tested. Do not report a driver as functional until a QEMU device has completed
-verified sector I/O and persistence tests.
+## Filesystem integration
+
+Detected VirtIO Block devices are registered with the existing block-device
+registry. The QEMU test path reads the MBR, mounts the FAT32 partition, creates
+and reads a file, and flushes through the block device. On a fresh QEMU boot
+with the same disk image, the test verifies the file contents and deletes the
+file. Normal boot only identifies the device, reads sector zero for bounded
+partition discovery, and registers the block device; it does not mount or
+modify a filesystem automatically.
+
+## Test procedure
+
+With QEMU, xorriso, and a Limine binary directory installed:
+
+```sh
+LIMINE_DIR=/path/to/limine python3 tools/test-virtio-block.py
+```
+
+The script generates and uses only a temporary virtual disk image. The
+successful run completed write and verify boots, including sector readback,
+flush, FAT32 file creation/readback, restart persistence, and deletion. It
+also confirmed an out-of-range sector and a non-sector-aligned transfer length
+are rejected. It does not yet exercise all failure cases from the Phase 23
+test plan, such as queue exhaustion, injected I/O errors, or device reset.
+
+## Support boundaries
+
+- Implemented and QEMU-tested: modern PCI VirtIO Block initialization,
+  capacity, sector read/write, flush, and the FAT32 persistence scenario
+  described above.
+- Implemented but not exhaustively fault-tested: PCI BAR sizing/restoration,
+  capability validation, bounds checks, and DMA address checks.
+- Existing software support: MBR/GPT parsing and FAT32 operations through the
+  common block-device interface.
+- Not implemented: legacy VirtIO, AHCI, NVMe, USB Mass Storage, interrupt
+  completion, IOMMU support, automatic persistent-volume mounting, and
+  controller reset/recovery.
+- Not tested: physical storage hardware or physical-disk writes.
+- No NTFS, exFAT, SMART, temperature, or physical-device health support is
+  claimed.

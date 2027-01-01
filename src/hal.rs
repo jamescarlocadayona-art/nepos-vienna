@@ -83,10 +83,22 @@ impl MmioWindow {
     }
 
     pub fn read_u32(&self, offset: usize) -> Result<u32, HalError> {
-        let pointer = self.access_pointer(offset)?;
+        let pointer = self.access_pointer(offset, core::mem::size_of::<u32>(), 4)?;
         // SAFETY: Construction requires a mapped device range and access_pointer checks bounds
         // and alignment. Volatile access is required for device registers.
         Ok(unsafe { core::ptr::read_volatile(pointer.cast::<u32>()) })
+    }
+
+    pub fn read_u16(&self, offset: usize) -> Result<u16, HalError> {
+        let pointer = self.access_pointer(offset, core::mem::size_of::<u16>(), 2)?;
+        // SAFETY: The checked range is aligned and volatile access is required for device registers.
+        Ok(unsafe { core::ptr::read_volatile(pointer.cast::<u16>()) })
+    }
+
+    pub fn read_u8(&self, offset: usize) -> Result<u8, HalError> {
+        let pointer = self.access_pointer(offset, core::mem::size_of::<u8>(), 1)?;
+        // SAFETY: The checked range is inside the mapped MMIO window.
+        Ok(unsafe { core::ptr::read_volatile(pointer) })
     }
 
     pub const fn length(&self) -> usize {
@@ -94,19 +106,38 @@ impl MmioWindow {
     }
 
     pub fn write_u32(&mut self, offset: usize, value: u32) -> Result<(), HalError> {
-        let pointer = self.access_pointer(offset)?;
+        let pointer = self.access_pointer(offset, core::mem::size_of::<u32>(), 4)?;
         // SAFETY: Construction requires a mapped device range and access_pointer checks bounds
         // and alignment. Volatile access is required for device registers.
         unsafe { core::ptr::write_volatile(pointer.cast::<u32>(), value) };
         Ok(())
     }
 
-    fn access_pointer(&self, offset: usize) -> Result<*mut u8, HalError> {
-        if offset % core::mem::align_of::<u32>() != 0 {
+    pub fn write_u16(&mut self, offset: usize, value: u16) -> Result<(), HalError> {
+        let pointer = self.access_pointer(offset, core::mem::size_of::<u16>(), 2)?;
+        // SAFETY: The checked range is aligned and volatile access is required for device registers.
+        unsafe { core::ptr::write_volatile(pointer.cast::<u16>(), value) };
+        Ok(())
+    }
+
+    pub fn write_u8(&mut self, offset: usize, value: u8) -> Result<(), HalError> {
+        let pointer = self.access_pointer(offset, core::mem::size_of::<u8>(), 1)?;
+        // SAFETY: The checked range is inside the mapped MMIO window.
+        unsafe { core::ptr::write_volatile(pointer, value) };
+        Ok(())
+    }
+
+    fn access_pointer(
+        &self,
+        offset: usize,
+        width: usize,
+        alignment: usize,
+    ) -> Result<*mut u8, HalError> {
+        if offset % alignment != 0 {
             return Err(HalError::UnalignedMmioAccess);
         }
         let end = offset
-            .checked_add(core::mem::size_of::<u32>())
+            .checked_add(width)
             .ok_or(HalError::InvalidMmioRange)?;
         if end > self.length {
             return Err(HalError::InvalidMmioRange);
