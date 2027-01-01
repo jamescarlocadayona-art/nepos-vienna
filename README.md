@@ -31,6 +31,10 @@ QEMU, Limine, and `xorriso` are not installed in the implementation environment,
 
 ## Safety and integration notes
 
+## Phase 15 security and updates
+
+The repository now includes bounded in-memory security infrastructure: centralized security management, account/session enforcement, application permission grants, privacy preferences, firewall rule tables with socket bind/connect enforcement, security event monitoring, Ed25519 publisher-key verification, update workflows, interrupted-download state, recovery points, and protected VFS/account APIs. The four update workflows are AutoUpdate, MicroUpdate, GlideUpdate, and SubUpdate. GlideUpdate uses incremental package replacement semantics: it carries only a component delta, requires payload integrity and publisher verification, and does not invent a boot or filesystem transaction. SubUpdate tracks subsystem-specific component updates.
+
 - The kernel requires Limine responses for a memory map and HHDM. Missing responses stop boot with a serial panic; there is no success-shaped fallback.
 - Physical frames are allocated only from Limine `USABLE` ranges. Bootloader-reclaimable and executable ranges remain reserved.
 - The kernel heap is a bounded 1 MiB early heap, including the fixed pool for up to four independent desktop window surfaces. Exhaustion returns null; no allocator expands the heap yet.

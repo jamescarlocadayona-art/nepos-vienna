@@ -145,6 +145,12 @@ pub enum SettingKey {
     ScrollSpeed,
     LeftHandedMouse,
     CursorVisible,
+    AutoUpdates,
+    UpdateNotifications,
+    DiagnosticData,
+    CameraAccess,
+    MicrophoneAccess,
+    NotificationAccess,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -361,7 +367,13 @@ fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), Settings
             | SettingKey::HighContrast
             | SettingKey::ReducedAnimations
             | SettingKey::LeftHandedMouse
-            | SettingKey::CursorVisible,
+            | SettingKey::CursorVisible
+            | SettingKey::AutoUpdates
+            | SettingKey::UpdateNotifications
+            | SettingKey::DiagnosticData
+            | SettingKey::CameraAccess
+            | SettingKey::MicrophoneAccess
+            | SettingKey::NotificationAccess,
             SettingValue::Boolean(_),
         ) => Ok(()),
         (

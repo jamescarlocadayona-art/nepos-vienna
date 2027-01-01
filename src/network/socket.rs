@@ -122,6 +122,25 @@ impl<const LIMIT: usize> SocketTable<LIMIT> {
         Ok(())
     }
 
+    pub fn bind_filtered(
+        &mut self,
+        handle: SocketHandle,
+        address: SocketAddress,
+        firewall: &super::firewall::FirewallTable<64>,
+        enabled: bool,
+    ) -> Result<(), SocketError> {
+        if firewall.enabled_decide(
+            enabled,
+            super::firewall::FirewallDirection::Inbound,
+            address,
+            address.port,
+        ) == super::firewall::FirewallAction::Deny
+        {
+            return Err(SocketError::PermissionDenied);
+        }
+        self.bind(handle, address)
+    }
+
     pub fn connect(
         &mut self,
         handle: SocketHandle,
@@ -139,6 +158,25 @@ impl<const LIMIT: usize> SocketTable<LIMIT> {
         entry.remote = Some(address);
         entry.connected = true;
         Ok(())
+    }
+
+    pub fn connect_filtered(
+        &mut self,
+        handle: SocketHandle,
+        address: SocketAddress,
+        firewall: &super::firewall::FirewallTable<64>,
+        enabled: bool,
+    ) -> Result<(), SocketError> {
+        if firewall.enabled_decide(
+            enabled,
+            super::firewall::FirewallDirection::Outbound,
+            address,
+            address.port,
+        ) == super::firewall::FirewallAction::Deny
+        {
+            return Err(SocketError::PermissionDenied);
+        }
+        self.connect(handle, address)
     }
 
     pub fn close(&mut self, handle: SocketHandle) -> Result<(), SocketError> {

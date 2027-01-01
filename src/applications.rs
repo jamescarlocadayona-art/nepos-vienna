@@ -100,6 +100,10 @@ impl PermissionSet {
     pub const fn bits(self) -> u16 {
         self.0
     }
+
+    pub const fn from_remove(self, permission: ApplicationPermission) -> Self {
+        Self(self.0 & !(permission as u16))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -295,7 +299,7 @@ fn parse_category(value: &str) -> Option<ApplicationCategory> {
         "Accessibility" => Some(ApplicationCategory::Accessibility),
         "Security" => Some(ApplicationCategory::Security),
         _ => None,
-    };
+    }
 }
 
 fn parse_permission(
@@ -647,8 +651,13 @@ fn parse_hex_digit(byte: &u8) -> Option<u8> {
                 .iter()
                 .flatten()
             {
-                let dependency_name = core::str::from_utf8(dependency)
-                    .map_err(|_| PackageManagerError::PackageInvalid)?;
+                let dependency_len = dependency
+                    .iter()
+                    .position(|byte| *byte == 0)
+                    .unwrap_or(dependency.len());
+                let dependency_name =
+                    core::str::from_utf8(&dependency[..dependency_len])
+                        .map_err(|_| PackageManagerError::PackageInvalid)?;
                 if !self.packages[..self.count]
                     .iter()
                     .flatten()
@@ -702,7 +711,11 @@ fn parse_hex_digit(byte: &u8) -> Option<u8> {
                     .iter()
                     .flatten()
                     .any(|dependency| {
-                        core::str::from_utf8(dependency)
+                        let dependency_len = dependency
+                            .iter()
+                            .position(|byte| *byte == 0)
+                            .unwrap_or(dependency.len());
+                        core::str::from_utf8(&dependency[..dependency_len])
                             .is_ok_and(|dependency_name| dependency_name == name)
                     })
             }) {
@@ -1009,4 +1022,3 @@ fn parse_hex_digit(byte: &u8) -> Option<u8> {
                 .unwrap();
         }
     }
-}

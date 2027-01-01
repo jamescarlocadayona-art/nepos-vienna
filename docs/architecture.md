@@ -38,6 +38,16 @@ Limine is selected for both legacy BIOS and UEFI. The repository did not contain
 
 ## Implemented boundaries and limitations
 
+### Phase 15 security and update architecture
+
+- `security::SecurityManager` centralizes firewall configuration, app permission grants, privacy preferences, security event monitoring, update management, and recovery records. These remain fixed-capacity, kernel-in-memory services.
+- Authentication and sessions use the existing Argon2id account/session primitives. Password hashes never leave the private credential verifier API. Lockouts, role checks, session epochs, and capability checks are enforced by the account store.
+- The network firewall is a bounded rule table. `SocketTable::bind_filtered` and `connect_filtered` reject denied inbound/outbound ports, so firewall decisions are in the software socket path. No physical NIC enforcement is claimed.
+- Application package manifests validate names, entries, dependencies, payload sizes, and SHA-256 payload metadata. Ed25519 publisher verification is available for update payloads through trusted-key records. SHA-256 is integrity checking, not publisher authenticity.
+- Update metadata supports AutoUpdate, MicroUpdate, GlideUpdate, and SubUpdate workflows, version validation, download resume state, verification failure states, update history, and recovery records. GlideUpdate means component-delta replacement only; no atomic filesystem or boot transaction is claimed.
+- Security events are stored in a bounded ring and mirrored to the existing severity log API. Credential values and private keys are not part of event records.
+- Recovery points are bounded records for package/configuration/driver restoration and safe-mode diagnosis. Real boot rollback, startup repair, secure firmware, and full-disk encryption remain unavailable.
+
 - CPU identification uses CPUID and reports vendor, family/model/stepping, brand, logical processor count where available, and supported features. Unsupported leaves/features are not assumed.
 - Exception vectors 0-31 have dedicated stubs that normalize CPU error-code/no-error-code frames. PIC vectors 32-47 have dedicated return stubs. Other vectors use a terminal fallback. The PIC starts fully masked; local interrupts remain disabled, and no handler is registered by the kernel startup path.
 - PCI enumeration scans segment 0 through legacy configuration mechanism 1 and reads the standard 256-byte config space. MCFG is parsed; an ECAM accessor exists for a caller-provided mapping, but no mapping or extended config-space scan is performed.

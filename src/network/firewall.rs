@@ -43,6 +43,36 @@ impl<const LIMIT: usize> FirewallTable<LIMIT> {
         self.rules = [None; LIMIT];
     }
 
+    pub fn enabled_decide(
+        &self,
+        enabled: bool,
+        direction: FirewallDirection,
+        address: SocketAddress,
+        protocol_port: u16,
+    ) -> FirewallAction {
+        if !enabled {
+            FirewallAction::Allow
+        } else {
+            self.decide(direction, address, protocol_port)
+        }
+    }
+
+    pub fn remove(&mut self, index: usize) -> bool {
+        if index >= LIMIT {
+            return false;
+        }
+        if self.rules[index].is_none() {
+            false
+        } else {
+            self.rules[index] = None;
+            true
+        }
+    }
+
+    pub fn rules(&self) -> impl Iterator<Item = FirewallRule> + '_ {
+        self.rules.iter().flatten().copied()
+    }
+
     pub fn decide(
         &self,
         direction: FirewallDirection,
