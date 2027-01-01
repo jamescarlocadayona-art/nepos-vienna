@@ -894,8 +894,9 @@ mod tests {
         let format = PixelFormat::new(32, 8, 16, 8, 8, 8, 0).unwrap();
         let mut pixels = vec![0; 320 * 240 * 4];
         let mut target = Surface::new(&mut pixels, 320, 240, 320 * 4, format).unwrap();
+        let font = FontManager::new(crate::desktop::theme::ThemeKind::Aero);
         dialog
-            .render(&mut target, &Theme::nepos_vienna_aero(), &center)
+            .render(&mut target, &Theme::nepos_vienna_aero(), &center, &font)
             .unwrap();
         let draft = dialog.draft.unwrap();
         let screenshot = draft.screenshot().unwrap();

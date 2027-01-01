@@ -318,12 +318,18 @@ mod tests {
         let mut bytes = [0; 240 * 136 * 4];
         let mut surface = Surface::new(&mut bytes, 240, 136, 240 * 4, format).unwrap();
         terminal
-            .render(&mut surface, &FontManager::new(crate::desktop::theme::ThemeKind::Aero))
+            .render(
+                &mut surface,
+                &FontManager::new(crate::desktop::theme::ThemeKind::Aero),
+            )
             .unwrap();
         terminal.handle_key(b'x' as u16);
         terminal.handle_key(input::KEY_ENTER);
         terminal
-            .render(&mut surface, &FontManager::new(crate::desktop::theme::ThemeKind::Aero))
+            .render(
+                &mut surface,
+                &FontManager::new(crate::desktop::theme::ThemeKind::Aero),
+            )
             .unwrap();
         assert_eq!(terminal.last_command_status(), "BASH RUNTIME UNAVAILABLE");
     }

@@ -46,6 +46,7 @@ pub fn report(boot_info: &BootInfo<'_>) {
 enum StorageTestMode {
     Write,
     Verify,
+    Recovery,
 }
 
 fn parse_storage_test_mode(boot_info: &BootInfo<'_>) -> Result<Option<StorageTestMode>, ()> {
@@ -61,6 +62,7 @@ fn parse_storage_test_mode(boot_info: &BootInfo<'_>) -> Result<Option<StorageTes
     match entry.data {
         b"mode=write\n" => Ok(Some(StorageTestMode::Write)),
         b"mode=verify\n" => Ok(Some(StorageTestMode::Verify)),
+        b"mode=recovery\n" => Ok(Some(StorageTestMode::Recovery)),
         _ => Err(()),
     }
 }
@@ -115,6 +117,7 @@ fn run_virtio_storage_test(
                 return Err("sector pattern did not persist across restart");
             }
         }
+        StorageTestMode::Recovery => return Err("recovery mode is AHCI-only"),
     }
 
     let mut mbr = [0u8; 512];
@@ -164,6 +167,7 @@ fn run_virtio_storage_test(
                 return Err("deleted FAT32 file remained visible");
             }
         }
+        StorageTestMode::Recovery => return Err("recovery mode is AHCI-only"),
     }
     Ok(())
 }
@@ -176,6 +180,32 @@ fn run_ahci_storage_test(
     if info.block_count < 2 {
         return Err("AHCI test requires at least two sectors");
     }
+    let submitted_before_invalid = device.submitted_commands();
+    let mut invalid_sector = [0u8; 512];
+    if !matches!(
+        device.read_blocks(info.block_count, &mut invalid_sector),
+        Err(DeviceError::OutOfRange)
+    ) || !matches!(
+        device.write_blocks(info.block_count, &invalid_sector),
+        Err(DeviceError::OutOfRange)
+    ) || !matches!(
+        device.read_blocks(0, &mut []),
+        Err(DeviceError::InvalidBuffer)
+    ) || !matches!(
+        device.write_blocks(0, &[0u8; 511]),
+        Err(DeviceError::InvalidBuffer)
+    ) {
+        return Err("invalid AHCI requests were not rejected");
+    }
+    if device.submitted_commands() != submitted_before_invalid {
+        return Err("invalid AHCI requests reached command submission");
+    }
+    if mode == StorageTestMode::Recovery {
+        device
+            .inject_completion_timeout()
+            .map_err(|_| "injected AHCI completion timeout did not recover")?;
+        kprintln!("AHCI test: injected completion timeout recovered");
+    }
     let sector_lba = info.block_count - 1;
     let mut expected = [0u8; 512];
     for (index, byte) in expected.iter_mut().enumerate() {
@@ -183,7 +213,7 @@ fn run_ahci_storage_test(
     }
     let mut actual = [0u8; 512];
     match mode {
-        StorageTestMode::Write => {
+        StorageTestMode::Write | StorageTestMode::Recovery => {
             device
                 .write_blocks(sector_lba, &expected)
                 .map_err(|_| "AHCI sector write failed")?;
@@ -233,11 +263,11 @@ fn run_ahci_storage_test(
                 return Err("AHCI FAT32 content mismatch");
             }
         }
-        StorageTestMode::Verify => {
+        StorageTestMode::Recovery | StorageTestMode::Verify => {
             let mut data = [0u8; 128];
             let length = volume
                 .read_file("/PHASE25.TXT", &mut data)
-                .map_err(|_| "AHCI FAT32 persistence read failed")?;
+                .map_err(|_| "AHCI FAT32 persisted file read failed")?;
             if &data[..length] != STORAGE_TEST_PAYLOAD {
                 return Err("AHCI FAT32 did not persist across restart");
             }
@@ -461,12 +491,12 @@ fn report_pci(boot_info: &BootInfo<'_>) {
     let storage_test_mode = match parse_storage_test_mode(boot_info) {
         Ok(mode) => mode,
         Err(()) => {
-            kprintln!("VirtIO test: invalid storage-test.conf");
+            kprintln!("Storage test: invalid storage-test.conf");
             finish_storage_test(false);
         }
     };
     if let Some(mode) = storage_test_mode {
-        kprintln!("VirtIO test: explicit {:?} mode enabled", mode);
+        kprintln!("Storage test: explicit {:?} mode enabled", mode);
     }
     let mut access = crate::arch::x86_64::pci::LegacyConfigAccess::new();
     let mut network_registry = HardwareCompatibilityRegistry::<32>::new();
@@ -614,7 +644,9 @@ fn report_pci(boot_info: &BootInfo<'_>) {
                                 block_device.interrupt_mode(),
                                 block_device.queue_status()
                             );
-                        if let Some(mode) = storage_test_mode {
+                        if let Some(mode) =
+                            storage_test_mode.filter(|mode| *mode != StorageTestMode::Recovery)
+                        {
                             match run_virtio_storage_test(&mut block_device, mode, info) {
                                 Ok(()) => {
                                     kprintln!("VirtIO test: {:?} phase passed", mode);
@@ -678,7 +710,7 @@ fn report_pci(boot_info: &BootInfo<'_>) {
         }
     }
     if storage_test_mode.is_some() {
-        kprintln!("VirtIO test: no usable VirtIO Block device found");
+        kprintln!("Storage test: no usable device for the selected mode");
         finish_storage_test(false);
     }
 

@@ -44,6 +44,7 @@ const DASH: [u8; 7] = [0, 0, 0, 0xf8, 0, 0, 0];
 const COLON: [u8; 7] = [0, 0x20, 0x20, 0, 0x20, 0x20, 0];
 const QUESTION: [u8; 7] = [0x70, 0x88, 0x08, 0x10, 0x20, 0, 0x20];
 const UNDERSCORE: [u8; 7] = [0, 0, 0, 0, 0, 0, 0xf8];
+const PERCENT: [u8; 7] = [0xc8, 0xd0, 0x20, 0x40, 0x58, 0x98, 0];
 
 impl BasicFont {
     fn bitmap(character: char) -> Option<&'static [u8; 7]> {
@@ -90,6 +91,7 @@ impl BasicFont {
             ':' => &COLON,
             '?' => &QUESTION,
             '_' => &UNDERSCORE,
+            '%' => &PERCENT,
             _ => return None,
         })
     }

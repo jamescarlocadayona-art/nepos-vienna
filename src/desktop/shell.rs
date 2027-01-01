@@ -26,8 +26,7 @@ use super::{
     terminal::TerminalSession,
     theme::{Theme, Wallpaper},
     window::{
-        AppId, WindowId, WindowManager, MAX_WINDOWS, SURFACE_HEIGHT, SURFACE_WIDTH,
-        TASKBAR_HEIGHT,
+        AppId, WindowId, WindowManager, MAX_WINDOWS, SURFACE_HEIGHT, SURFACE_WIDTH, TASKBAR_HEIGHT,
     },
     DesktopError,
 };
@@ -226,7 +225,10 @@ impl<'a> DesktopShell<'a> {
     }
 
     fn apply_font_settings(&self) {
-        let family = match self.settings.get(SettingScope::User, SettingKey::FontFamily) {
+        let family = match self
+            .settings
+            .get(SettingScope::User, SettingKey::FontFamily)
+        {
             Some(SettingValue::Unsigned(1)) => Some(FontFamily::Inter),
             Some(SettingValue::Unsigned(2)) => Some(FontFamily::OpenSans),
             _ => None,
@@ -352,12 +354,8 @@ impl<'a> DesktopShell<'a> {
             self.render_shutdown_menu(target)?;
         }
         if self.feedback_dialog.is_open() {
-            self.feedback_dialog.render(
-                target,
-                &self.theme,
-                &self.feedback_center,
-                &self.fonts,
-            )?;
+            self.feedback_dialog
+                .render(target, &self.theme, &self.feedback_center, &self.fonts)?;
         }
         self.cursor.render(target)
     }
@@ -629,7 +627,10 @@ impl<'a> DesktopShell<'a> {
         y: usize,
     ) -> Result<(), DesktopError> {
         if (34..50).contains(&y) && (12..226).contains(&x) {
-            let current = match self.settings.get(SettingScope::User, SettingKey::FontFamily) {
+            let current = match self
+                .settings
+                .get(SettingScope::User, SettingKey::FontFamily)
+            {
                 Some(SettingValue::Unsigned(value)) if value <= 2 => value,
                 _ => 0,
             };
@@ -653,10 +654,8 @@ impl<'a> DesktopShell<'a> {
             } else {
                 current.saturating_add(10).min(120)
             };
-            return self.set_typography_setting(
-                SettingKey::TextScale,
-                SettingValue::Unsigned(next),
-            );
+            return self
+                .set_typography_setting(SettingKey::TextScale, SettingValue::Unsigned(next));
         }
         if (70..86).contains(&y) && (12..226).contains(&x) {
             let current = self
@@ -673,35 +672,30 @@ impl<'a> DesktopShell<'a> {
             );
         }
         if (103..126).contains(&y) && (12..140).contains(&x) {
-            self.settings.set_user_preference(
-                SettingKey::FontFamily,
-                SettingValue::Unsigned(0),
-            )?;
+            self.settings
+                .set_user_preference(SettingKey::FontFamily, SettingValue::Unsigned(0))?;
             self.settings
                 .set_user_preference(SettingKey::TextScale, SettingValue::Unsigned(100))?;
-            self.settings.set_user_preference(
-                SettingKey::FontWeight,
-                SettingValue::Unsigned(400),
-            )?;
+            self.settings
+                .set_user_preference(SettingKey::FontWeight, SettingValue::Unsigned(400))?;
             self.apply_font_settings();
             return self.refresh_font_rendering();
         }
         if (103..126).contains(&y) && (148..226).contains(&x) {
             self.set_feedback_enabled(!self.feedback_center.enabled())?;
-            self.windows
-                .set_settings_typography_state(
-                    id,
-                    &self.fonts,
-                    self.fonts.primary_family().display_name(),
-                    self.fonts.text_scale_percent(),
-                    match self.fonts.weight() {
-                        FontWeight::Regular => "REGULAR",
-                        FontWeight::Medium => "MEDIUM",
-                        FontWeight::SemiBold => "SEMIBOLD",
-                        FontWeight::Bold => "BOLD",
-                    },
-                    self.feedback_center.enabled(),
-                )?;
+            self.windows.set_settings_typography_state(
+                id,
+                &self.fonts,
+                self.fonts.primary_family().display_name(),
+                self.fonts.text_scale_percent(),
+                match self.fonts.weight() {
+                    FontWeight::Regular => "REGULAR",
+                    FontWeight::Medium => "MEDIUM",
+                    FontWeight::SemiBold => "SEMIBOLD",
+                    FontWeight::Bold => "BOLD",
+                },
+                self.feedback_center.enabled(),
+            )?;
         }
         Ok(())
     }
@@ -1228,6 +1222,39 @@ mod tests {
             })
             .unwrap();
         assert_eq!(desktop.feedback_center.enabled(), initially_enabled);
+    }
+
+    #[test]
+    fn typography_settings_change_family_scale_weight_and_restore_theme_defaults() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        let id = desktop.launch_app(AppId::Settings).unwrap();
+
+        desktop.handle_settings_click(id, 160, 40).unwrap();
+        assert_eq!(desktop.fonts.primary_family(), FontFamily::Inter);
+        desktop.handle_settings_click(id, 160, 40).unwrap();
+        assert_eq!(desktop.fonts.primary_family(), FontFamily::OpenSans);
+        desktop.handle_settings_click(id, 160, 60).unwrap();
+        desktop.handle_settings_click(id, 160, 78).unwrap();
+        assert_eq!(desktop.fonts.text_scale_percent(), 110);
+        assert_eq!(desktop.fonts.weight(), FontWeight::Medium);
+        assert_eq!(
+            desktop
+                .settings()
+                .get(SettingScope::User, SettingKey::FontWeight),
+            Some(SettingValue::Unsigned(500))
+        );
+
+        desktop.handle_settings_click(id, 20, 112).unwrap();
+        assert_eq!(desktop.fonts.primary_family(), FontFamily::Inter);
+        assert_eq!(desktop.fonts.text_scale_percent(), 100);
+        assert_eq!(desktop.fonts.weight(), FontWeight::Regular);
+        assert_eq!(
+            desktop
+                .settings()
+                .get(SettingScope::User, SettingKey::FontFamily),
+            Some(SettingValue::Unsigned(0))
+        );
     }
 
     #[test]

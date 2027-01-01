@@ -1,8 +1,9 @@
 # Bash and typography integration status
 
-This document describes what is implemented and what remains unavailable. The
-presence of a Terminal window or font asset does not imply a running Bash
-process or TrueType desktop rendering.
+This document describes what is implemented and what remains unavailable. A
+Terminal window does not imply a running Bash process; the fonts are loaded and
+rendered by the desktop engine, although visual QEMU verification has not yet
+been performed.
 
 ## Bash
 
@@ -49,31 +50,72 @@ implemented and tested.
   License 1.1 (`OFL.txt`) and upstream attribution. The font files are
   unmodified. Inter is copyright The Inter Project Authors; Open Sans is
   copyright The Open Sans Project Authors.
-- **Configuration policy:** Aero/Basic modern themes prefer Inter, then Open
-  Sans, then the bitmap system-safe font. Classic prefers Open Sans, then
-  Inter, then the system-safe font. `FontProfile` exposes this order;
-  `FontManager` validates SFNT headers, registers family/weight data, and
-  resolves available registrations.
-- **Renderer status:** the desktop still draws with `BasicFont`; no system app
-  currently rasterizes the bundled TrueType files. `SystemFont` provides a
-  bitmap fallback glyph for missing characters, but TrueType family/weight
-  selection, font loading from the filesystem, shaping, Unicode coverage,
-  scaling, and glyph caching are not integrated. Therefore Inter is not yet
-  verified as the modern desktop font, and Open Sans is not yet verified in
-  Classic mode.
+- **Engine:** `graphics::font_manager::FontManager` embeds the two TTF files
+  into the kernel image, validates them with `ttf-parser` 0.25.1, and retains
+  the borrowed static font data. It requires no filesystem, userspace service,
+  or host font service. `ttf-parser` is built without `std`, with variable-font
+  and OpenType layout parsing enabled; `ab_glyph_rasterizer` 0.1.10 is built
+  without `std` and uses `libm`.
+- **Rendering:** the renderer reads the cmap, horizontal advances, side
+  bearings, ascender/descender/line-gap metrics, glyph outlines, and legacy
+  horizontal `kern` pairs. TrueType outlines (including variable `gvar`
+  outlines) are rasterized into grayscale coverage and alpha blended by the
+  existing framebuffer drawing path. Text is measured with actual advances
+  and kerning, clipped through the normal raster target, and cached in a
+  bounded LRU-like glyph cache (128 entries / 32 KiB). The rasterizer reuses a
+  64x64 coverage buffer. CFF/CFF2 parsing is provided by the parser, but only
+  the bundled TrueType outlines are exercised by the current tests.
+- **Variable axes:** the manager reads axis metadata from each font rather
+  than assuming axis availability. It maps Regular/Medium/Semibold/Bold to
+  `wght`, uses `wdth=100` when a `wdth` axis exists, and sets `opsz` to the
+  current pixel size when available. Other axes retain their font defaults.
+- **Fallback and configuration:** Aero/Basic modern themes prefer Inter, then
+  Open Sans, then BasicFont; Classic prefers Open Sans, then Inter, then
+  BasicFont. Missing/malformed bundled faces are omitted during registration
+  and the next available face is used. Missing characters follow the same
+  fallback chain, then render the BasicFont replacement glyph. The Settings
+  window exposes family selection, text scale (80-120%), weight, preview, and
+  restore-default controls. Values are held by the existing in-memory
+  `SettingsManager`; this build has no persistent settings backend, so these
+  choices do not survive reboot.
+- **Desktop migration:** shared font-manager rendering is used by desktop
+  icons, taskbar and notification text, Start menu, window titles and controls,
+  Settings, Explorer, Terminal, feedback dialogs, and the beta watermark. The
+  application surface templates also use the selected font. BasicFont remains
+  the verified early-boot/crash/recovery renderer and final fallback.
+- **Limits:** this is glyph-level rendering, not full text shaping. GSUB
+  substitutions, GPOS pair positioning/mark attachment, bidirectional text,
+  grapheme composition, and script shaping (for example Arabic or Indic) are
+  not implemented. Legacy `kern` pairs are honored when present. Unicode
+  characters use cmap fallback where a bundled font has a glyph; a missing
+  character safely becomes the BasicFont question-mark glyph. No claim is made
+  that every Unicode block is covered.
 
 ### Verification
 
-Validated with Rust 1.101.0:
+Validated with the provisioned Rust 1.101.0 toolchain:
 
-- `cargo test --locked --lib --target x86_64-unknown-linux-gnu`: **217 passed**.
-- `cargo build --locked --release --target x86_64-unknown-none`: **passed**.
-- Rust formatting checks passed for changed Rust modules. The workspace-wide
-  `cargo fmt --all -- --check` reports existing formatting differences in
-  unrelated files such as `src/applications.rs`; those were not reformatted.
-- FontTools metadata inspection via `fc-scan` confirmed both family names,
-  variable-weight styles, and the OpenType version numbers listed above.
-- Unit tests cover the configured fallback order, registration/header
-  validation, and safe glyph fallback. They do not prove that bundled fonts
-  render. Terminal tests cover input, history, rendering, and the explicit
-  unavailable-runtime error; they do not prove Bash command execution.
+- `make test`: **220 passed**; deterministic initramfs checks passed.
+- `make build`: release kernel build passed.
+- `rustfmt --edition 2021 --check` on the touched Rust files: passed.
+- Font tests exercise bundled-face parsing, `wght` axis metadata, family
+  selection including available `opsz`/`wdth` axes, missing-font fallback,
+  Latin Extended lookup, unsupported-character fallback, variable-weight
+  outline changes, scaled metrics, antialiased glyph rasterization, cache
+  reuse, and malformed-font rejection. Settings tests cover family, scale,
+  weight, and restoring defaults.
+- Unit framebuffer tests verify antialiased glyph rasterization for Inter and
+  Open Sans, the latter selected by the Classic theme. Desktop rendering code
+  selects Inter for Aero/Basic and Open Sans for Classic.
+- Current-source BIOS and UEFI boots both reached the desktop-started serial
+  marker in QEMU using a temporary ISO with the release kernel's SHA-256
+  verified against the ISO payload. This confirms boot to desktop startup, not
+  screenshot-level visual inspection. The normal ISO target and AHCI runner
+  were unavailable because the Limine installer executable is missing and
+  `LIMINE_DIR` is unset.
+- Workspace-wide `cargo fmt --all -- --check` reports pre-existing formatting
+  differences across multiple files, including untouched files; the changed
+  Rust files pass the targeted formatting check.
+
+The Bash status above is unchanged: the terminal cannot execute commands until
+the process model, userspace ABI, syscall layer, and executable runtime exist.

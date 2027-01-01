@@ -618,5 +618,21 @@ mod tests {
             validate_setting(SettingKey::FeedbackEnabled, SettingValue::Boolean(true)),
             Ok(())
         );
+        assert_eq!(
+            validate_setting(SettingKey::FontFamily, SettingValue::Unsigned(2)),
+            Ok(())
+        );
+        assert_eq!(
+            validate_setting(SettingKey::FontFamily, SettingValue::Unsigned(3)),
+            Err(SettingsError::InvalidValue)
+        );
+        assert_eq!(
+            validate_setting(SettingKey::FontWeight, SettingValue::Unsigned(600)),
+            Ok(())
+        );
+        assert_eq!(
+            validate_setting(SettingKey::FontWeight, SettingValue::Unsigned(550)),
+            Err(SettingsError::InvalidValue)
+        );
     }
 }

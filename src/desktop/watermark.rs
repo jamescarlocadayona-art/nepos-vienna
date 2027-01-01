@@ -37,9 +37,7 @@ impl BetaWatermark {
         let available_width = target.width().min(i32::MAX as usize) as i32;
         let available_height = target.height().min(i32::MAX as usize) as i32;
         let bottom = reserved_bottom.min(i32::MAX as usize) as i32;
-        let line_height = font
-            .line_metrics(scaled_size(font, scale))
-            .line_height() as i32;
+        let line_height = font.line_metrics(scaled_size(font, scale)).line_height() as i32;
         let gap = 2i32.saturating_mul(scale);
         let total_height = line_height
             .saturating_mul(3)
@@ -54,7 +52,7 @@ impl BetaWatermark {
 
         draw_right_aligned(
             target,
-            &font,
+            font,
             NAME,
             available_width - margin,
             y_name,
@@ -63,7 +61,7 @@ impl BetaWatermark {
         )?;
         draw_right_aligned(
             target,
-            &font,
+            font,
             channel,
             available_width - margin,
             y_channel,
@@ -72,7 +70,7 @@ impl BetaWatermark {
         )?;
         draw_evaluation_line(
             target,
-            &font,
+            font,
             metadata.version,
             available_width - margin,
             y_version,

@@ -52,7 +52,7 @@ def main() -> None:
             shutil.copy2(limine / name, iso_root / name)
         iso = temp / "nepos-ahci-test.iso"
 
-        for mode in ("write", "verify"):
+        for mode in ("write", "recovery", "verify"):
             config.write_text(f"mode={mode}\n", encoding="ascii")
             initramfs = temp / f"initramfs-{mode}.cpio"
             run(["python3", "tools/mkinitramfs.py", "--source", str(source), "--output", str(initramfs)])

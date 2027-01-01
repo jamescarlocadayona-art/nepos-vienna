@@ -782,7 +782,11 @@ mod tests {
         let mut bytes = [0; WIDTH * HEIGHT * 4];
         let mut surface = Surface::new(&mut bytes, WIDTH, HEIGHT, WIDTH * 4, format).unwrap();
         Explorer::new()
-            .render(&mut surface, &NoStorageSource, &crate::graphics::font::BasicFont)
+            .render(
+                &mut surface,
+                &NoStorageSource,
+                &crate::graphics::font::BasicFont,
+            )
             .unwrap();
         assert_eq!(surface.read_pixel(0, 0), Ok(Color::rgb(223, 233, 239)));
         assert_eq!(surface.read_pixel(100, 110), Ok(Color::rgb(247, 249, 251)));

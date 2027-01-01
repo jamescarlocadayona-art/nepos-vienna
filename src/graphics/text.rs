@@ -54,7 +54,7 @@ pub trait Font {
 
     fn line_metrics(&self, _size: u16) -> FontLineMetrics {
         FontLineMetrics {
-            ascent: self.line_height() as i16,
+            descent: -(self.line_height() as i16),
             ..FontLineMetrics::default()
         }
     }

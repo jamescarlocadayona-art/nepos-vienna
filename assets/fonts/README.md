@@ -14,10 +14,8 @@ SHA-256:
 
 Font files and their complete SIL Open Font License 1.1 texts are kept together
 in each family directory. The source files are not modified. The variable weight
-axis includes regular, medium, semibold, and bold values.
-
-The current NepOS bitmap renderer does not parse or rasterize these TrueType
-files. They are bundled source assets for the font integration foundation, not
-fonts currently used to draw the desktop. See
+axis includes regular, medium, semibold, and bold values. The kernel font
+manager loads these bundled files directly from the image and rasterizes their
+glyph outlines; no filesystem font service is required. See
 [`docs/bash-and-typography.md`](../../docs/bash-and-typography.md) for runtime
-status and licensing details.
+architecture, fallback policy, supported rendering features, and limitations.

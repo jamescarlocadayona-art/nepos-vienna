@@ -14,8 +14,31 @@ bounded sector transfers with checked LBA ranges, and supports flush when the
 device offers it. Queue/request/bounce buffers use contiguous, page-aligned
 DMA allocations below the configured device-address limit. The current DMA
 foundation does not provide IOMMU mappings or non-coherent cache maintenance.
-AHCI, NVMe, and USB Mass Storage are identified but have no working data-path
-drivers.
+
+AHCI/SATA has a partial data path. QEMU 8.2.2 with ICH9 AHCI (`8086:2922`)
+reported a 10,240-sector, 512-byte logical-block device. On a disposable image,
+sector write, flush, readback, FAT32 operations, and verification from a
+separate QEMU process passed. The PRDT layout was corrected to the AHCI command
+table offset. The driver now bounds controller/port waits, validates complete
+requests before submission, checks task-file and fatal port status, and
+reinitializes the port after command errors. It performs controller reset and
+port reinitialization after a command timeout only when other implemented ports
+are quiescent; it refuses a global reset if another port engine or command is
+active. DMA structures are not reused until port stop or controller reset is
+confirmed. Timeout budgets are bounded polling iterations rather than
+wall-clock durations.
+
+On a disposable QEMU image, BIOS write, software-injected completion-timeout
+recovery, and a separate-process verify passed; this included AHCI sector
+read/write, flush, and FAT32 persistence. UEFI write and verify passed. The
+UEFI timeout-recovery test was refused because another port on the same HBA
+was active. The injected timeout intentionally skips observing completion for
+a harmless read, so this validates the driver's timeout/recovery branch but
+does not simulate a naturally hung device. Physical devices, failed reset,
+device-not-ready recovery, actual ATA command errors, and flush failures have
+not been fault-tested. AHCI remains polling-only with a single outstanding
+command slot. NVMe and USB Mass Storage are identified but have no working
+data paths.
 
 Phase 24 work adds bounded per-request DMA/descriptor slots and request
 completion tracking, with reset clearing for queue indices and active slots.
@@ -47,4 +70,5 @@ hardware testing and does not cover every planned injected failure case.
 Automated destructive tests use generated virtual images only. No test
 formats, repartitions, or writes to physical disks. NTFS, exFAT, SMART,
 temperature, device health reporting, automatic persistent-system-volume
-mounting, and filesystem recovery are unavailable.
+mounting, and filesystem recovery are unavailable. AHCI support remains
+partial and must not be treated as production-ready.

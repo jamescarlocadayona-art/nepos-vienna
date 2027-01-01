@@ -130,6 +130,7 @@ impl FontProfile {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FontDataError {
+    Missing,
     MalformedOpenType,
 }
 
@@ -145,6 +146,8 @@ pub struct FontAxis {
 pub struct FontDiagnostics {
     pub inter_loaded: bool,
     pub open_sans_loaded: bool,
+    pub inter_error: Option<FontDataError>,
+    pub open_sans_error: Option<FontDataError>,
     pub selected: FontFamily,
     pub weight: FontWeight,
     pub text_scale_percent: u16,
@@ -182,6 +185,8 @@ struct GlyphCache {
 pub struct FontManager<'a> {
     inter: Option<&'a [u8]>,
     open_sans: Option<&'a [u8]>,
+    inter_error: Option<FontDataError>,
+    open_sans_error: Option<FontDataError>,
     theme: Cell<ThemeKind>,
     family_override: Cell<Option<FontFamily>>,
     weight: Cell<FontWeight>,
@@ -202,9 +207,13 @@ impl<'a> FontManager<'a> {
         inter: Option<&'a [u8]>,
         open_sans: Option<&'a [u8]>,
     ) -> Self {
+        let (inter, inter_error) = validate_face(inter);
+        let (open_sans, open_sans_error) = validate_face(open_sans);
         Self {
-            inter: inter.filter(|data| ttf_parser::Face::parse(data, 0).is_ok()),
-            open_sans: open_sans.filter(|data| ttf_parser::Face::parse(data, 0).is_ok()),
+            inter,
+            open_sans,
+            inter_error,
+            open_sans_error,
             theme: Cell::new(theme),
             family_override: Cell::new(None),
             weight: Cell::new(FontWeight::Regular),
@@ -270,6 +279,8 @@ impl<'a> FontManager<'a> {
         FontDiagnostics {
             inter_loaded: self.inter.is_some(),
             open_sans_loaded: self.open_sans.is_some(),
+            inter_error: self.inter_error,
+            open_sans_error: self.open_sans_error,
             selected: self.primary_family(),
             weight: self.weight(),
             text_scale_percent: self.text_scale_percent(),
@@ -453,6 +464,14 @@ impl<'a> FontManager<'a> {
     }
 }
 
+fn validate_face(data: Option<&[u8]>) -> (Option<&[u8]>, Option<FontDataError>) {
+    match data {
+        Some(data) if ttf_parser::Face::parse(data, 0).is_ok() => (Some(data), None),
+        Some(_) => (None, Some(FontDataError::MalformedOpenType)),
+        None => (None, Some(FontDataError::Missing)),
+    }
+}
+
 impl Font for FontManager<'_> {
     fn line_height(&self) -> u16 {
         self.line_metrics(self.default_size()).line_height()
@@ -562,7 +581,6 @@ impl Font for FontManager<'_> {
             let metrics = self
                 .glyph_metrics(character, size)
                 .ok_or(GraphicsError::MissingGlyph(character))?;
-            let scale = size as f32 / BASE_FONT_SIZE as f32;
             for gy in 0..metrics.height {
                 for gx in 0..metrics.width {
                     let source_x =
@@ -767,8 +785,15 @@ fn round_u16(value: f32) -> u16 {
 fn ceil_u16(value: f32) -> u16 {
     if !value.is_finite() || value <= 0.0 {
         0
+    } else if value >= u16::MAX as f32 {
+        u16::MAX
     } else {
-        value.ceil().min(u16::MAX as f32) as u16
+        let truncated = value as u16;
+        if (truncated as f32) < value {
+            truncated + 1
+        } else {
+            truncated
+        }
     }
 }
 
@@ -803,8 +828,19 @@ mod tests {
             .any(|axis| {
                 axis.tag == *b"wght" && axis.minimum <= 400.0 && axis.maximum >= 700.0
             }));
+        assert!(modern
+            .axes(FontFamily::Inter)
+            .iter()
+            .flatten()
+            .any(|axis| axis.tag == *b"opsz"));
+        assert!(classic
+            .axes(FontFamily::OpenSans)
+            .iter()
+            .flatten()
+            .any(|axis| axis.tag == *b"wdth"));
         assert_eq!(modern.family_for_character('A'), FontFamily::Inter);
         assert_eq!(classic.family_for_character('A'), FontFamily::OpenSans);
+        assert_eq!(modern.family_for_character('é'), FontFamily::Inter);
         assert!(modern.glyph_metrics('A', 12).unwrap().advance > 0);
     }
 
@@ -822,7 +858,22 @@ mod tests {
 
         let malformed = FontManager::with_font_data(ThemeKind::Aero, Some(b"bad"), None);
         assert!(!malformed.diagnostics().inter_loaded);
+        assert_eq!(
+            malformed.diagnostics().inter_error,
+            Some(FontDataError::MalformedOpenType)
+        );
+        assert_eq!(
+            malformed.diagnostics().open_sans_error,
+            Some(FontDataError::Missing)
+        );
         assert!(malformed.supports_character('A'));
+
+        let classic_without_open_sans =
+            FontManager::with_font_data(ThemeKind::Classic, Some(INTER_DATA), None);
+        assert_eq!(
+            classic_without_open_sans.family_for_character('A'),
+            FontFamily::Inter
+        );
     }
 
     #[test]
@@ -862,6 +913,45 @@ mod tests {
             }
         }
         assert!(has_coverage);
+    }
+
+    #[test]
+    fn rasterizes_open_sans_glyphs_for_the_classic_theme() {
+        let manager = FontManager::new(ThemeKind::Classic);
+        assert_eq!(manager.family_for_character('A'), FontFamily::OpenSans);
+        let format = PixelFormat::new(32, 8, 16, 8, 8, 8, 0).unwrap();
+        let mut bytes = [0; 32 * 24 * 4];
+        let mut surface = Surface::new(&mut bytes, 32, 24, 32 * 4, format).unwrap();
+        manager
+            .draw_glyph(&mut surface, 'A', 2, 18, Color::WHITE, 12)
+            .unwrap();
+        assert!(manager.cached_glyph_count() > 0);
+        assert!((0..24).any(|y| {
+            (0..32).any(|x| {
+                let pixel = surface.read_pixel(x, y).unwrap();
+                pixel != Color::BLACK && pixel != Color::WHITE
+            })
+        }));
+    }
+
+    #[test]
+    fn variable_weight_changes_the_rendered_outline() {
+        let regular = FontManager::new(ThemeKind::Aero);
+        let bold = FontManager::new(ThemeKind::Aero);
+        bold.set_weight(FontWeight::Bold);
+        let format = PixelFormat::new(32, 8, 16, 8, 8, 8, 0).unwrap();
+        let mut regular_bytes = [0; 24 * 24 * 4];
+        let mut bold_bytes = [0; 24 * 24 * 4];
+        let mut regular_surface = Surface::new(&mut regular_bytes, 24, 24, 24 * 4, format).unwrap();
+        let mut bold_surface = Surface::new(&mut bold_bytes, 24, 24, 24 * 4, format).unwrap();
+        regular
+            .draw_glyph(&mut regular_surface, 'A', 2, 18, Color::WHITE, 14)
+            .unwrap();
+        bold.draw_glyph(&mut bold_surface, 'A', 2, 18, Color::WHITE, 14)
+            .unwrap();
+        drop(regular_surface);
+        drop(bold_surface);
+        assert_ne!(regular_bytes, bold_bytes);
     }
 
     #[test]
