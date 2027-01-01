@@ -12,3 +12,4 @@ pub mod graphics;
 pub mod hal;
 pub mod hardware;
 pub mod pci;
+pub mod security;
