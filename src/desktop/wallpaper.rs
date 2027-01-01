@@ -149,7 +149,13 @@ mod tests {
     #[test]
     fn wallpaper_manager_exposes_complete_manifest_without_claiming_unknown_rights() {
         let manifest = WallpaperManager::<1>::asset_manifest();
-        assert_eq!(manifest.matches("\"path\"").count(), 34);
+        assert_eq!(manifest.matches("\"path\"").count(), 37);
+        assert!(manifest.contains("\"path\":\"assets/wallpaper/default.png\""));
+        assert!(manifest.contains("\"path\":\"assets/wallpaper/login.png\""));
+        assert!(manifest.contains("\"path\":\"assets/wallpaper/setup.png\""));
+        assert!(manifest.contains("\"resolution\":\"2560x1600\""));
+        assert!(manifest.contains("\"resolution\":\"200x150\""));
+        assert!(manifest.contains("\"resolution\":\"643x360\""));
         assert!(manifest.contains("\"resolution\":\"4480x2520\""));
         assert!(manifest.contains("\"rightsStatus\":\"unknown\""));
         assert!(manifest.contains("\"packaged\":false"));

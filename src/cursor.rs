@@ -301,8 +301,7 @@ pub fn parse_svg(svg: &[u8]) -> Result<SvgCursor, CursorError> {
         || contains_ascii_ignore_case(document, " onload=")
         || contains_ascii_ignore_case(document, " onclick=")
         || contains_ascii_ignore_case(document, " href=")
-        || contains_ascii_ignore_case(document, "http://")
-        || contains_ascii_ignore_case(document, "https://")
+        || contains_non_namespace_uri(document)
     {
         return Err(
             if contains_ascii_ignore_case(document, "<script")
@@ -356,6 +355,22 @@ pub fn parse_svg(svg: &[u8]) -> Result<SvgCursor, CursorError> {
         hotspot_x,
         hotspot_y,
     })
+}
+
+fn contains_non_namespace_uri(document: &str) -> bool {
+    for (index, window) in document.as_bytes().windows(7).enumerate() {
+        if !window.eq_ignore_ascii_case(b"http://") {
+            continue;
+        }
+        let prefix = &document[..index];
+        let tail = &document[index..];
+        let is_svg_namespace = (prefix.ends_with("xmlns=\"") || prefix.ends_with("xmlns='"))
+            && tail.starts_with("http://www.w3.org/2000/svg");
+        if !is_svg_namespace {
+            return true;
+        }
+    }
+    contains_ascii_ignore_case(document, "https://")
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -589,6 +604,40 @@ mod tests {
         .unwrap();
         assert_eq!(parsed.width, 32);
         assert_eq!(parsed.hotspot_x, 1);
+    }
+
+    #[test]
+    fn aero_cursor_assets_have_valid_dimensions_and_hotspots() {
+        let assets = [
+            include_bytes!("../assets/cursors/nepos-normal-select.svg").as_slice(),
+            include_bytes!("../assets/cursors/nepos-link-select.svg").as_slice(),
+            include_bytes!("../assets/cursors/nepos-text-select.svg").as_slice(),
+            include_bytes!("../assets/cursors/nepos-busy.svg").as_slice(),
+            include_bytes!("../assets/cursors/nepos-working-background.svg").as_slice(),
+            include_bytes!("../assets/cursors/nepos-precision-select.svg").as_slice(),
+            include_bytes!("../assets/cursors/nepos-move.svg").as_slice(),
+            include_bytes!("../assets/cursors/nepos-help-select.svg").as_slice(),
+            include_bytes!("../assets/cursors/nepos-unavailable.svg").as_slice(),
+            include_bytes!("../assets/cursors/nepos-vertical-resize.svg").as_slice(),
+            include_bytes!("../assets/cursors/nepos-horizontal-resize.svg").as_slice(),
+            include_bytes!("../assets/cursors/nepos-diagonal-resize-1.svg").as_slice(),
+            include_bytes!("../assets/cursors/nepos-diagonal-resize-2.svg").as_slice(),
+        ];
+        assert_eq!(assets.len(), 13);
+        for asset in assets {
+            let parsed = parse_svg(asset).unwrap();
+            assert_eq!((parsed.width, parsed.height), (48, 48));
+            assert!(parsed.hotspot_x < parsed.width);
+            assert!(parsed.hotspot_y < parsed.height);
+        }
+        assert_eq!(
+            parse_svg(b"<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"http://evil.test\"/></svg>"),
+            Err(CursorError::ExternalResource)
+        );
+        assert_eq!(
+            parse_svg(b"<svg xmlns=\"HTTP://evil.test/icon.svg\"/>"),
+            Err(CursorError::ExternalResource)
+        );
     }
 
     #[test]

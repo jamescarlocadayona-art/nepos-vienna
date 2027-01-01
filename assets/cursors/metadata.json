@@ -1,0 +1,15 @@
+[
+  {"file":"nepos-normal-select.svg","name":"Normal Select","role":"Arrow","hotspot":[5,4]},
+  {"file":"nepos-link-select.svg","name":"Link Select","role":"Link","hotspot":[18,5]},
+  {"file":"nepos-text-select.svg","name":"Text Select","role":"Text","hotspot":[24,24]},
+  {"file":"nepos-busy.svg","name":"Busy","role":"Busy","hotspot":[24,24]},
+  {"file":"nepos-working-background.svg","name":"Working in Background","role":"Working","hotspot":[5,4]},
+  {"file":"nepos-precision-select.svg","name":"Precision Select","role":"Precision","hotspot":[24,24]},
+  {"file":"nepos-move.svg","name":"Move","role":"Move","hotspot":[24,24]},
+  {"file":"nepos-help-select.svg","name":"Help Select","role":"Help","hotspot":[5,4]},
+  {"file":"nepos-unavailable.svg","name":"Unavailable","role":"NotAllowed","hotspot":[24,24]},
+  {"file":"nepos-vertical-resize.svg","name":"Vertical Resize","role":"ResizeVertical","hotspot":[24,24]},
+  {"file":"nepos-horizontal-resize.svg","name":"Horizontal Resize","role":"ResizeHorizontal","hotspot":[24,24]},
+  {"file":"nepos-diagonal-resize-1.svg","name":"Diagonal Resize 1","role":"ResizeDiagonal","hotspot":[24,24]},
+  {"file":"nepos-diagonal-resize-2.svg","name":"Diagonal Resize 2","role":"ResizeDiagonal","hotspot":[24,24]}
+]
