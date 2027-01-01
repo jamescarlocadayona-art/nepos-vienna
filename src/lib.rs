@@ -7,6 +7,7 @@ pub mod memory {
 pub mod acpi;
 pub mod applications;
 pub mod assets;
+pub mod collection_ii;
 pub mod audio;
 pub mod cpu;
 pub mod cursor;

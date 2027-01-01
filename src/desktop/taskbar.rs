@@ -159,6 +159,7 @@ impl Taskbar {
                     AppId::Files => "F",
                     AppId::Settings => "S",
                     AppId::SystemInfo => "I",
+                    _ => "A",
                 },
                 left + 16,
                 top as i32 + 14,

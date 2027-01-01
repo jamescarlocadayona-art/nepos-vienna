@@ -30,10 +30,33 @@ pub enum AppId {
     Files,
     Settings,
     SystemInfo,
+    ThemeStudio,
+    PasswordVault,
+    Calculator,
+    Sudoku,
+    Vector,
+    Finance,
+    PeriodicTable,
+    HardwareDiagnostics,
+    GameCenter,
 }
 
 impl AppId {
-    pub const ALL: [Self; 4] = [Self::Welcome, Self::Files, Self::Settings, Self::SystemInfo];
+    pub const ALL: [Self; 13] = [
+        Self::Welcome,
+        Self::Files,
+        Self::Settings,
+        Self::SystemInfo,
+        Self::ThemeStudio,
+        Self::PasswordVault,
+        Self::Calculator,
+        Self::Sudoku,
+        Self::Vector,
+        Self::Finance,
+        Self::PeriodicTable,
+        Self::HardwareDiagnostics,
+        Self::GameCenter,
+    ];
 
     pub const fn title(self) -> &'static str {
         match self {
@@ -41,6 +64,15 @@ impl AppId {
             Self::Files => "MY COMPUTER",
             Self::Settings => "SYSTEM SETTINGS",
             Self::SystemInfo => "SYSTEM OVERVIEW",
+            Self::ThemeStudio => "THEME STUDIO",
+            Self::PasswordVault => "PASSWORD VAULT",
+            Self::Calculator => "NEPOS CALCULATOR",
+            Self::Sudoku => "NEPOS SUDOKU",
+            Self::Vector => "NEPOS VECTOR",
+            Self::Finance => "NEPOS FINANCE",
+            Self::PeriodicTable => "PERIODIC TABLE",
+            Self::HardwareDiagnostics => "HARDWARE DIAGNOSTICS",
+            Self::GameCenter => "GAME CENTER",
         }
     }
 
@@ -50,6 +82,15 @@ impl AppId {
             Self::Files => "FILES",
             Self::Settings => "SYSTEM",
             Self::SystemInfo => "SYSTEM",
+            Self::ThemeStudio => "PERSONALIZATION",
+            Self::PasswordVault => "SECURITY",
+            Self::Calculator => "UTILITIES",
+            Self::Sudoku => "GAMES",
+            Self::Vector => "CREATIVE",
+            Self::Finance => "BUSINESS",
+            Self::PeriodicTable => "EDUCATION",
+            Self::HardwareDiagnostics => "HARDWARE",
+            Self::GameCenter => "GAMES",
         }
     }
 
@@ -59,6 +100,15 @@ impl AppId {
             Self::Files => "assets/icons/nepos-explorer.svg",
             Self::Settings => "assets/icons/nepos-settings.svg",
             Self::SystemInfo => "assets/icons/nepos-task-manager.svg",
+            Self::ThemeStudio => "assets/icons/nepos-settings.svg",
+            Self::PasswordVault => "assets/icons/nepos-security.svg",
+            Self::Calculator => "assets/icons/nepos-calculator.svg",
+            Self::Sudoku => "assets/icons/nepos-game.svg",
+            Self::Vector => "assets/icons/nepos-image-editor.svg",
+            Self::Finance => "assets/icons/nepos-sheet.svg",
+            Self::PeriodicTable => "assets/icons/nepos-database.svg",
+            Self::HardwareDiagnostics => "assets/icons/nepos-task-manager.svg",
+            Self::GameCenter => "assets/icons/nepos-media-player.svg",
         }
     }
 }
@@ -588,6 +638,7 @@ impl<'a> WindowManager<'a> {
                     "HARDWARE STATUS IN TRAY",
                 ],
             ),
+            app => (app.title(), &[app.category()]),
         };
         draw_text(
             &mut surface,

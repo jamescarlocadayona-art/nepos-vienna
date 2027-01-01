@@ -35,6 +35,10 @@ QEMU, Limine, and `xorriso` are not installed in the implementation environment,
 
 The repository now includes a centralized application-icon catalog, 23 original NepOS SVG assets, wallpaper metadata, a bounded account-scoped wallpaper manager with history and fit modes, and a bounded Spotlight candidate/approval manager. Existing desktop, settings, security, package, network, storage, and service systems are reused. SVG loading and PNG/JPEG/WebP display remain decoder limitations; no remote provider API or secret is configured.
 
+## Phase 17 Collection II application ecosystem
+
+Collection II adds a 100-entry application catalog, 10 optional `.npkg` package records, desktop AppId variants, and Rust foundations for finance, offline periodic-table lookup, file checksums, and Sudoku. Catalog status distinguishes implemented APIs from interfaces awaiting real storage, hardware, network, or codec subsystems. See `docs/collection-ii.md`.
+
 ## Phase 15 security and updates
 
 The repository now includes bounded in-memory security infrastructure: centralized security management, account/session enforcement, application permission grants, privacy preferences, firewall rule tables with socket bind/connect enforcement, security event monitoring, Ed25519 publisher-key verification, update workflows, interrupted-download state, recovery points, and protected VFS/account APIs. The four update workflows are AutoUpdate, MicroUpdate, GlideUpdate, and SubUpdate. GlideUpdate uses incremental package replacement semantics: it carries only a component delta, requires payload integrity and publisher verification, and does not invent a boot or filesystem transaction. SubUpdate tracks subsystem-specific component updates.

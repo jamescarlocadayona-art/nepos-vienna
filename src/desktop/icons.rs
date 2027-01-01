@@ -158,6 +158,7 @@ fn draw_icon_glyph<T: RasterTarget>(
         AppId::Files => (Color::rgb(48, 139, 137), Color::rgb(224, 192, 106)),
         AppId::Settings => (Color::rgb(77, 111, 147), Color::rgb(195, 220, 229)),
         AppId::SystemInfo => (Color::rgb(63, 117, 153), Color::rgb(115, 215, 213)),
+        _ => (Color::rgb(77, 111, 147), Color::rgb(195, 220, 229)),
     };
     drawing::draw_rounded_rect(
         target,
