@@ -1,5 +1,4 @@
 use crate::{
-    arch::x86_64::port,
     drivers::{ps2::Ps2Input, rtc},
     kprintln,
 };
@@ -12,6 +11,7 @@ use nepos_kernel::{
     graphics::{display::DisplayOutput, framebuffer::FramebufferSurface, surface::RasterTarget},
     hardware::FramebufferInfo,
     memory::heap,
+    services::LogLevel,
 };
 
 const FALLBACK_CLOCK: &str = "--:--";
@@ -23,7 +23,7 @@ pub fn run(info: FramebufferInfo) -> ! {
         Ok(framebuffer) => framebuffer,
         Err(error) => {
             kprintln!("desktop: framebuffer initialization failed: {:?}", error);
-            port::halt();
+            crate::kernel::fatal("desktop framebuffer initialization failed");
         }
     };
     let display = framebuffer.info();
@@ -35,7 +35,7 @@ pub fn run(info: FramebufferInfo) -> ! {
         .and_then(|value| value.checked_mul(bytes_per_pixel))
     else {
         kprintln!("desktop: window surface pool size overflow");
-        port::halt();
+        crate::kernel::fatal("desktop window surface pool size overflow");
     };
     let surfaces = heap::kmalloc(surface_bytes, 16);
     if surfaces.is_null() {
@@ -43,7 +43,7 @@ pub fn run(info: FramebufferInfo) -> ! {
             "desktop: cannot allocate {} bytes for independent window surfaces",
             surface_bytes
         );
-        port::halt();
+        crate::kernel::fatal("desktop window surface allocation failed");
     }
     // SAFETY: kmalloc returned a unique allocation of `surface_bytes`, retained for the shell's
     // entire lifetime. It is not freed while the window manager borrows the pool.
@@ -52,7 +52,7 @@ pub fn run(info: FramebufferInfo) -> ! {
         Ok(shell) => shell,
         Err(error) => {
             kprintln!("desktop: shell initialization failed: {:?}", error);
-            port::halt();
+            crate::kernel::fatal("desktop shell initialization failed");
         }
     };
 
@@ -69,8 +69,9 @@ pub fn run(info: FramebufferInfo) -> ! {
             let date = core::str::from_utf8(&date_bytes).unwrap_or(FALLBACK_DATE);
             if let Err(error) = shell.render(&mut framebuffer, clock, date) {
                 kprintln!("desktop: initial render failed: {:?}", error);
+                crate::kernel::fatal("desktop initial render failed");
             }
-            port::halt();
+            crate::kernel::fatal("desktop input initialization failed");
         }
     }
     kprintln!(
@@ -91,12 +92,19 @@ pub fn run(info: FramebufferInfo) -> ! {
                     };
                     if let Err(error) = shell.process_event(event) {
                         kprintln!("desktop: input event rejected: {:?}", error);
+                        if let Err(log_error) = shell.record_system_event(
+                            LogLevel::Error,
+                            "desktop",
+                            "input event was rejected",
+                        ) {
+                            kprintln!("desktop: failed to record event: {:?}", log_error);
+                        }
                     }
                     next_event = match input.poll_event() {
                         Ok(event) => event,
                         Err(error) => {
                             kprintln!("input: PS/2 polling failed: {:?}", error);
-                            port::halt();
+                            crate::kernel::fatal("desktop input polling failed");
                         }
                     };
                 }
@@ -116,7 +124,7 @@ pub fn run(info: FramebufferInfo) -> ! {
             }
             Err(error) => {
                 kprintln!("input: PS/2 polling failed: {:?}", error);
-                port::halt();
+                crate::kernel::fatal("desktop input polling failed");
             }
         }
     }
@@ -128,7 +136,7 @@ fn redraw(shell: &mut DesktopShell<'_>, framebuffer: &mut FramebufferSurface<'_>
     let date = core::str::from_utf8(&date_bytes).unwrap_or(FALLBACK_DATE);
     if let Err(error) = shell.render(framebuffer, clock, date) {
         kprintln!("desktop: render failed: {:?}", error);
-        port::halt();
+        crate::kernel::fatal("desktop rendering failed");
     }
 }
 

@@ -72,12 +72,15 @@ pub fn init() -> ! {
         if let Some(framebuffer) = response.framebuffers().next() {
             match FramebufferInfo::from_limine(&framebuffer) {
                 Ok(info) => crate::desktop_runtime::run(info),
-                Err(error) => kprintln!("desktop: invalid framebuffer metadata: {:?}", error),
+                Err(error) => {
+                    kprintln!("desktop: invalid framebuffer metadata: {:?}", error);
+                    fatal("invalid boot framebuffer metadata");
+                }
             }
         }
     }
     kprintln!("desktop: no supported boot framebuffer; interactive shell unavailable");
-    x86_64::port::halt()
+    crate::crash_screen::stop(nepos_kernel::crash::CrashKind::BootFailure, None, None)
 }
 
 pub fn panic(_info: &PanicInfo<'_>) -> ! {

@@ -20,6 +20,7 @@ pub enum DesktopError {
     Window(window::WindowError),
     Feedback(crate::feedback::FeedbackError),
     Settings(crate::settings::SettingsError),
+    Log(crate::services::LogError),
 }
 
 impl From<crate::graphics::GraphicsError> for DesktopError {
@@ -49,5 +50,11 @@ impl From<crate::feedback::FeedbackError> for DesktopError {
 impl From<crate::settings::SettingsError> for DesktopError {
     fn from(error: crate::settings::SettingsError) -> Self {
         Self::Settings(error)
+    }
+}
+
+impl From<crate::services::LogError> for DesktopError {
+    fn from(error: crate::services::LogError) -> Self {
+        Self::Log(error)
     }
 }

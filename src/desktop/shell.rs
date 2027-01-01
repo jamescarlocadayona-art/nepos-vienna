@@ -13,6 +13,7 @@ use crate::settings::{SettingKey, SettingScope, SettingValue, SettingsManager};
 use crate::{
     build_info::{BuildChannel, BuildMetadata},
     feedback::{FeedbackApplication, FeedbackContext},
+    services::{LogLevel, LogRecord, LogStore},
 };
 
 use super::{
@@ -49,6 +50,7 @@ pub struct DesktopShell<'a> {
     cursor: CursorManager,
     feedback_center: DesktopFeedbackCenter,
     feedback_dialog: FeedbackDialog,
+    system_log: LogStore<64>,
 }
 
 impl<'a> DesktopShell<'a> {
@@ -74,6 +76,8 @@ impl<'a> DesktopShell<'a> {
             .unwrap_or(BuildMetadata::current().channel == BuildChannel::Beta);
         let feedback_center = DesktopFeedbackCenter::new(feedback_enabled);
         windows.set_feedback_enabled(feedback_enabled);
+        let mut system_log = LogStore::new();
+        system_log.append(None, LogLevel::Info, "desktop", "desktop session started")?;
         Ok(Self {
             windows,
             explorer: Explorer::new(),
@@ -96,6 +100,7 @@ impl<'a> DesktopShell<'a> {
             cursor: CursorManager::new(),
             feedback_center,
             feedback_dialog: FeedbackDialog::new(),
+            system_log,
         })
     }
 
@@ -148,6 +153,39 @@ impl<'a> DesktopShell<'a> {
 
     pub fn feedback_exported_text(&self) -> Option<&str> {
         self.feedback_dialog.exported_text()
+    }
+
+    pub fn record_system_event(
+        &mut self,
+        level: LogLevel,
+        source: &str,
+        message: &str,
+    ) -> Result<u64, DesktopError> {
+        Ok(self.system_log.append(None, level, source, message)?)
+    }
+
+    pub fn system_events(&self) -> impl Iterator<Item = LogRecord> + '_ {
+        self.system_log.records()
+    }
+
+    pub fn export_diagnostics<W: core::fmt::Write>(&self, output: &mut W) -> core::fmt::Result {
+        let build = BuildMetadata::current();
+        writeln!(
+            output,
+            "NepOS Vienna session diagnostics; version {}; build {}",
+            build.version, build.build_number
+        )?;
+        for event in self.system_events() {
+            writeln!(
+                output,
+                "{} {:?} [{}] {}",
+                event.sequence,
+                event.level,
+                event.source.as_str(),
+                event.message.as_str()
+            )?;
+        }
+        Ok(())
     }
 
     pub fn wallpaper_manager(&self) -> &WallpaperManager<32> {
@@ -549,6 +587,7 @@ impl<'a> DesktopShell<'a> {
         if app == AppId::Files {
             self.render_explorer_surface(id)?;
         }
+        self.record_system_event(LogLevel::Info, app.title(), "application window opened")?;
         Ok(id)
     }
 
@@ -844,6 +883,31 @@ mod tests {
         let mut desktop = shell(&mut backing);
         desktop.set_wallpaper(Wallpaper::Aurora);
         assert_eq!(desktop.wallpaper, Wallpaper::Aurora);
+    }
+
+    #[test]
+    fn session_diagnostics_are_bounded_and_exportable() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        desktop.launch_app(AppId::Calculator).unwrap();
+        let mut report = std::string::String::new();
+        desktop.export_diagnostics(&mut report).unwrap();
+        assert!(report.contains("NepOS Vienna session diagnostics"));
+        assert!(report.contains("NEPOS CALCULATOR"));
+
+        for _ in 0..64 {
+            desktop
+                .record_system_event(LogLevel::Warning, "test", "bounded event")
+                .unwrap();
+        }
+
+        let events: std::vec::Vec<_> = desktop.system_events().collect();
+        assert_eq!(events.len(), 64);
+        assert_eq!(events.first().unwrap().message.as_str(), "bounded event");
+        assert_eq!(events.last().unwrap().source.as_str(), "test");
+        assert!(events
+            .iter()
+            .all(|event| event.message.as_str() == "bounded event"));
     }
 
     #[test]
