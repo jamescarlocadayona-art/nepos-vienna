@@ -6,6 +6,8 @@ pub mod arch;
 #[cfg(target_os = "none")]
 pub mod boot;
 #[cfg(target_os = "none")]
+pub mod crash_screen;
+#[cfg(target_os = "none")]
 pub mod desktop_runtime;
 #[cfg(target_os = "none")]
 pub mod drivers;

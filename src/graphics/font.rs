@@ -43,6 +43,7 @@ const PERIOD: [u8; 7] = [0, 0, 0, 0, 0, 0, 0x20];
 const DASH: [u8; 7] = [0, 0, 0, 0xf8, 0, 0, 0];
 const COLON: [u8; 7] = [0, 0x20, 0x20, 0, 0x20, 0x20, 0];
 const QUESTION: [u8; 7] = [0x70, 0x88, 0x08, 0x10, 0x20, 0, 0x20];
+const UNDERSCORE: [u8; 7] = [0, 0, 0, 0, 0, 0, 0xf8];
 
 impl BasicFont {
     fn bitmap(character: char) -> Option<&'static [u8; 7]> {
@@ -88,6 +89,7 @@ impl BasicFont {
             '-' => &DASH,
             ':' => &COLON,
             '?' => &QUESTION,
+            '_' => &UNDERSCORE,
             _ => return None,
         })
     }
@@ -121,6 +123,7 @@ mod tests {
         assert!(font.glyph('n').is_some());
         assert!(font.glyph('3').is_some());
         assert!(font.glyph('?').is_some());
+        assert!(font.glyph('_').is_some());
         assert!(font.glyph('\u{2603}').is_none());
     }
 }

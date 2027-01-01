@@ -9,6 +9,7 @@ pub mod applications;
 pub mod assets;
 pub mod collection_ii;
 pub mod build_info;
+pub mod crash;
 pub mod audio;
 pub mod cellular;
 pub mod cpu;

@@ -11,6 +11,13 @@ pub fn init() -> ! {
         Ok(info) => info,
         Err(error) => panic_message(error),
     };
+    if let Some(response) = boot_info.framebuffer {
+        if let Some(framebuffer) = response.framebuffers().next() {
+            if let Ok(info) = FramebufferInfo::from_limine(&framebuffer) {
+                crate::crash_screen::register_framebuffer(info);
+            }
+        }
+    }
     if x86_64::paging::set_hhdm(boot_info.hhdm.offset()).is_err() {
         panic_message("Limine returned a non-canonical HHDM offset");
     }
@@ -73,34 +80,28 @@ pub fn init() -> ! {
     x86_64::port::halt()
 }
 
-pub fn panic(info: &PanicInfo<'_>) -> ! {
-    serial::init();
-    kprintln!("KERNEL PANIC: {}", info);
-    x86_64::port::halt()
+pub fn panic(_info: &PanicInfo<'_>) -> ! {
+    crate::crash_screen::stop(nepos_kernel::crash::CrashKind::KernelPanic, None, None)
 }
 
-pub fn fatal(message: &str) -> ! {
-    serial::init();
-    kprintln!("KERNEL FATAL: {}", message);
-    x86_64::port::halt()
+pub fn fatal(_message: &str) -> ! {
+    crate::crash_screen::stop(nepos_kernel::crash::CrashKind::KernelFailure, None, None)
 }
 
 pub fn fatal_exception(vector: u64, error_code: u64, instruction_pointer: u64) -> ! {
-    kprintln!(
-        "CPU exception/interrupt: vector={} error=0x{:x} rip=0x{:x}",
-        vector,
-        error_code,
-        instruction_pointer
+    crate::crash_screen::stop(
+        nepos_kernel::crash::CrashKind::from_exception(vector),
+        Some(instruction_pointer),
+        Some(error_code),
     );
-    x86_64::port::halt()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_unhandled_interrupt() -> ! {
-    fatal("unhandled CPU exception or interrupt")
+    crate::crash_screen::stop(nepos_kernel::crash::CrashKind::CpuException, None, None)
 }
 
 fn panic_message(message: &'static str) -> ! {
-    kprintln!("KERNEL PANIC: {}", message);
-    x86_64::port::halt()
+    let _ = message;
+    crate::crash_screen::stop(nepos_kernel::crash::CrashKind::BootFailure, None, None)
 }
