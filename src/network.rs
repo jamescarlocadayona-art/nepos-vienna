@@ -4,6 +4,7 @@ mod dhcp;
 mod dns;
 mod ethernet;
 mod firewall;
+mod hardware;
 mod icmp;
 mod ipv4;
 mod ipv6;
@@ -20,6 +21,10 @@ pub use dhcp::{DhcpClient, DhcpError, DhcpLease, DhcpState};
 pub use dns::{DnsError, DnsHeader, DnsResolver, DnsType};
 pub use ethernet::{EtherType, EthernetError, EthernetFrame, MacAddress};
 pub use firewall::{FirewallAction, FirewallDirection, FirewallRule, FirewallTable};
+pub use hardware::{
+    EthernetLinkStatus, HardwareCompatibilityRegistry, HardwareDriverStatus, LinkDuplex, LinkSpeed,
+    NetworkHardwareKind, PciEthernetIdentity,
+};
 pub use icmp::{IcmpError, IcmpPacket, IcmpType};
 pub use ipv4::{Ipv4Address, Ipv4Error, Ipv4Header};
 pub use ipv6::{Ipv6Address, Ipv6Error, Ipv6Header};

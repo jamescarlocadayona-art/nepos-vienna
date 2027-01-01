@@ -30,6 +30,7 @@ Limine is selected for both legacy BIOS and UEFI. The repository did not contain
 - `services`: bounded no-std service lifecycle/dependency manager, capability-gated administrative operations, kernel-only service message broker, volatile scoped configuration, bounded log history, and account-scoped notifications.
 - `storage`: bounded block-device registry, PCI storage-controller classification, MBR/GPT partition parsers, FAT32 volume operations, and mount-table/VFS path/handle contracts.
 - `network`: bounded packet parsers and structures for Ethernet, IPv4, IPv6, ARP, ICMP, UDP and TCP; loopback device, route table, DHCP/DNS state, socket table and firewall rule interfaces. No physical network driver or application syscall integration is present.
+- `network/hardware`: PCI network-class/vendor identification and explicit Ethernet link-capability types. Intel/Realtek/AMD/Virtio/generic controllers are architecture-prepared only; no vendor register driver or physical link claim is made. Jandy, Ruijie, and Reyee status is documented separately.
 
 ## Implemented boundaries and limitations
 

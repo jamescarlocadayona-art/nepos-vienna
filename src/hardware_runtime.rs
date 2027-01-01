@@ -11,6 +11,7 @@ use nepos_kernel::{
     },
     hal::Resource,
     hardware::{FramebufferInfo, MemorySummary},
+    network::HardwareCompatibilityRegistry,
     pci,
 };
 
@@ -226,6 +227,7 @@ fn report_acpi(boot_info: &BootInfo<'_>) {
 
 fn report_pci() {
     let mut access = crate::arch::x86_64::pci::LegacyConfigAccess::new();
+    let mut network_registry = HardwareCompatibilityRegistry::<32>::new();
     match pci::enumerate(&mut access, |device| {
         kprintln!(
             "PCI {:02x}:{:02x}.{} {:04x}:{:04x} class={:02x}:{:02x}:{:02x}",
@@ -238,6 +240,15 @@ fn report_pci() {
             device.subclass,
             device.programming_interface
         );
+        if let Some(identity) = network_registry.register_pci(&device) {
+            kprintln!(
+                "network hardware: {:?} PCI {:04x}:{:04x}, status={:?}; no register-level driver loaded",
+                identity.kind,
+                identity.vendor_id,
+                identity.device_id,
+                identity.status
+            );
+        }
     }) {
         Ok(count) => kprintln!(
             "PCI: {} functions enumerated using legacy config space (segment 0, 256-byte registers)",
