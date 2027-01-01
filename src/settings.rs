@@ -9,6 +9,7 @@ pub enum SettingsCategory {
     Sound,
     NetworkInternet,
     Cellular,
+    Firmware,
     Devices,
     Bluetooth,
     Accounts,
@@ -23,13 +24,14 @@ pub enum SettingsCategory {
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 18] = [
         Self::System,
         Self::Personalization,
         Self::Display,
         Self::Sound,
         Self::NetworkInternet,
         Self::Cellular,
+        Self::Firmware,
         Self::Devices,
         Self::Bluetooth,
         Self::Accounts,
@@ -51,6 +53,7 @@ impl SettingsCategory {
             Self::Sound => "Sound",
             Self::NetworkInternet => "Network & Internet",
             Self::Cellular => "Cellular",
+            Self::Firmware => "Firmware & BIOS Updates",
             Self::Devices => "Devices",
             Self::Bluetooth => "Bluetooth",
             Self::Accounts => "Accounts",
@@ -139,6 +142,11 @@ pub enum SettingKey {
     PreferredSimSlot,
     PreferredNetworkTechnology,
     MobileDataWarningBytes,
+    FirmwareAutomaticChecks,
+    FirmwareNotifications,
+    FirmwareAutoDownload,
+    FirmwareVerifiedSourcesOnly,
+    FirmwareCheckIntervalHours,
     FirewallEnabled,
     TextScale,
     HighContrast,
@@ -378,6 +386,10 @@ fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), Settings
             | SettingKey::CellularRadioEnabled
             | SettingKey::MobileDataEnabled
             | SettingKey::RoamingAllowed
+            | SettingKey::FirmwareAutomaticChecks
+            | SettingKey::FirmwareNotifications
+            | SettingKey::FirmwareAutoDownload
+            | SettingKey::FirmwareVerifiedSourcesOnly
             | SettingKey::FirewallEnabled
             | SettingKey::HighContrast
             | SettingKey::ReducedAnimations
@@ -412,7 +424,8 @@ fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), Settings
             | SettingKey::SpotlightInterval
             | SettingKey::PreferredSimSlot
             | SettingKey::PreferredNetworkTechnology
-            | SettingKey::MobileDataWarningBytes,
+            | SettingKey::MobileDataWarningBytes
+            | SettingKey::FirmwareCheckIntervalHours,
             SettingValue::Unsigned(value),
         ) => match key {
             SettingKey::MasterVolume | SettingKey::MicrophoneVolume => {
@@ -480,6 +493,13 @@ fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), Settings
                     Err(SettingsError::InvalidValue)
                 }
             }
+            SettingKey::FirmwareCheckIntervalHours => {
+                if (1..=720).contains(&value) {
+                    Ok(())
+                } else {
+                    Err(SettingsError::InvalidValue)
+                }
+            }
             _ => Ok(()),
         },
         _ => Err(SettingsError::InvalidValue),
@@ -492,7 +512,7 @@ mod tests {
 
     #[test]
     fn settings_categories_and_control_panel_modes_are_complete() {
-        assert_eq!(SettingsCategory::ALL.len(), 17);
+        assert_eq!(SettingsCategory::ALL.len(), 18);
         assert_eq!(
             SettingsCategory::NetworkInternet.title(),
             "Network & Internet"
@@ -524,6 +544,27 @@ mod tests {
                 SettingValue::Unsigned(5)
             ),
             Err(SettingsError::InvalidValue)
+        );
+        assert_eq!(
+            validate_setting(
+                SettingKey::FirmwareCheckIntervalHours,
+                SettingValue::Unsigned(24)
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_setting(
+                SettingKey::FirmwareCheckIntervalHours,
+                SettingValue::Unsigned(0)
+            ),
+            Err(SettingsError::InvalidValue)
+        );
+        assert_eq!(
+            validate_setting(
+                SettingKey::FirmwareAutoDownload,
+                SettingValue::Boolean(false)
+            ),
+            Ok(())
         );
     }
 }

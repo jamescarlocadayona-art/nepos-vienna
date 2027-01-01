@@ -149,6 +149,11 @@ impl<'a> DesktopShell<'a> {
         draw_wallpaper(target, &self.theme, self.wallpaper)?;
         self.icons
             .render(target, &self.theme, (self.pointer_x, self.pointer_y))?;
+        super::watermark::BetaWatermark::render(
+            target,
+            crate::build_info::BuildMetadata::current(),
+            TASKBAR_HEIGHT,
+        )?;
         self.windows.render(target, &self.theme)?;
         Taskbar::render(
             target,

@@ -1,4 +1,4 @@
-pub const COLLECTION_APP_COUNT: usize = 107;
+pub const COLLECTION_APP_COUNT: usize = 111;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CollectionCategory {
@@ -31,7 +31,7 @@ pub struct CollectionApp {
     pub status: ImplementationStatus,
 }
 
-pub const COLLECTION_APPS: [CollectionApp; 107] = [
+pub const COLLECTION_APPS: [CollectionApp; 111] = [
     app(1, "NepOS Theme Studio", "Customize Aero themes and accent colors.", CollectionCategory::Personalization, "nepos-theme-studio", "bin/nepos-theme-studio.napp", ImplementationStatus::Implemented),
     app(2, "Wallpaper Studio", "Browse, preview, and arrange wallpapers.", CollectionCategory::Personalization, "nepos-wallpaper-studio", "bin/wallpaper-studio.napp", ImplementationStatus::Implemented),
     app(3, "NepOS Widgets", "Manage bounded desktop widgets.", CollectionCategory::Personalization, "nepos-widgets", "bin/widgets.napp", ImplementationStatus::AwaitingSubsystem),
@@ -139,6 +139,10 @@ pub const COLLECTION_APPS: [CollectionApp; 107] = [
     app(105, "NepOS Ringtone Manager", "Ringtone playback integration awaits telephony and notification UI support.", CollectionCategory::Communication, "nepos-ringtone-manager", "bin/ringtone-manager.napp", ImplementationStatus::AwaitingSubsystem),
     app(106, "NepOS SMS Tone Manager", "SMS tone playback integration awaits telephony and notification UI support.", CollectionCategory::Communication, "nepos-sms-tone-manager", "bin/sms-tone-manager.napp", ImplementationStatus::AwaitingSubsystem),
     app(107, "NepOS Voicemail Manager", "Voicemail settings are carrier-specific and require a verified modem backend.", CollectionCategory::Communication, "nepos-voicemail", "bin/voicemail.napp", ImplementationStatus::AwaitingSubsystem),
+    app(108, "NepOS Firmware Update Center", "Review signed firmware metadata and stage updates only through an authorized backend.", CollectionCategory::Hardware, "nepos-firmware", "bin/firmware-update-center.napp", ImplementationStatus::AwaitingSubsystem),
+    app(109, "NepOS Firmware Detection Service", "Parse SMBIOS and ESRT records; platform discovery is not connected.", CollectionCategory::Hardware, "nepos-firmware-detection", "bin/firmware-detection.napp", ImplementationStatus::AwaitingSubsystem),
+    app(110, "NepOS Firmware Safety Manager", "Check authorization, compatibility, power, and staging constraints.", CollectionCategory::Security, "nepos-firmware-safety", "bin/firmware-safety.napp", ImplementationStatus::AwaitingSubsystem),
+    app(111, "NepOS Firmware Recovery Manager", "Track firmware update outcomes; recovery execution requires platform support.", CollectionCategory::Hardware, "nepos-firmware-recovery", "bin/firmware-recovery.napp", ImplementationStatus::AwaitingSubsystem),
 ];
 
 const fn app(
@@ -225,7 +229,7 @@ mod tests {
 
     #[test]
     fn collection_catalog_contains_unique_ids_and_names() {
-        assert_eq!(CollectionCatalog::len(), 107);
+        assert_eq!(CollectionCatalog::len(), 111);
         assert_eq!(
             CollectionCatalog::find_id(104).unwrap().status,
             ImplementationStatus::AwaitingSubsystem
@@ -233,6 +237,18 @@ mod tests {
         assert_eq!(
             CollectionCatalog::find_id(69).unwrap().name,
             "NepOS Finance"
+        );
+        assert_eq!(
+            CollectionCatalog::find_id(108).unwrap().status,
+            ImplementationStatus::AwaitingSubsystem
+        );
+        assert_eq!(
+            CollectionCatalog::find_id(109).unwrap().name,
+            "NepOS Firmware Detection Service"
+        );
+        assert_eq!(
+            CollectionCatalog::find_id(111).unwrap().name,
+            "NepOS Firmware Recovery Manager"
         );
         assert_eq!(CollectionCatalog::find_name("NEPOS CALCULATOR"), None);
         assert!(CollectionCatalog::search("NepOS").count() > 0);

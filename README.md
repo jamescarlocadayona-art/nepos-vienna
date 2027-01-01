@@ -35,9 +35,13 @@ QEMU, Limine, and `xorriso` are not installed in the implementation environment,
 
 The repository now includes a centralized application-icon catalog, 23 original NepOS SVG assets, wallpaper metadata, a bounded account-scoped wallpaper manager with history and fit modes, and a bounded Spotlight candidate/approval manager. Existing desktop, settings, security, package, network, storage, and service systems are reused. SVG loading and PNG/JPEG/WebP display remain decoder limitations; no remote provider API or secret is configured.
 
-## Phase 17 Collection II application ecosystem
+## Phase 17/19 Collection II and firmware foundations
 
-Collection II adds a 107-entry application catalog, 10 optional `.npkg` package records, desktop AppId variants, and Rust foundations for finance, offline periodic-table lookup, file checksums, Sudoku, and cellular communication. Catalog status distinguishes implemented APIs from interfaces awaiting real storage, hardware, network, or codec subsystems. Cellular capabilities and hardware limitations are documented in `docs/cellular.md`; see also `docs/collection-ii.md`.
+Collection II adds a 111-entry application catalog, 10 optional `.npkg` package records, desktop AppId variants, and Rust foundations for finance, offline periodic-table lookup, file checksums, Sudoku, and cellular communication. Catalog status distinguishes implemented APIs from interfaces awaiting real storage, hardware, network, or codec subsystems. Phase 19 adds SMBIOS/ESRT parsers and a signed firmware-update safety foundation, but does not detect this machine's firmware or flash updates. Cellular capabilities and hardware limitations are documented in `docs/cellular.md`; firmware limitations are in `docs/firmware.md`; see also `docs/collection-ii.md`.
+
+## Phase 20 release preparation
+
+Added centralized package-version/build-channel metadata and a translucent Aero-style desktop watermark for development, beta, and release-candidate builds; stable builds hide it. This does not add an installer, recovery environment, multi-monitor support, or firmware flashing. See `docs/release-0.1.md` for current boot, installation, licensing, hardware, and release limitations.
 
 ## Phase 15 security and updates
 

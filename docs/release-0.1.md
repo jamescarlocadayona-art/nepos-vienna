@@ -1,0 +1,95 @@
+# NepOS Vienna 0.1.0 release status
+
+NepOS Vienna 0.1.0 is a development kernel and desktop preview, not an
+installable operating system release. This note distinguishes implemented
+host-tested code from features that still need platform support.
+
+## System requirements and boot
+
+- x86_64 CPU and a Limine-compatible boot path. The current Limine configuration
+  has a three-second timeout and one normal-start entry.
+- Limine must provide a memory map and HHDM. A validated 16-, 24-, or 32-bpp
+  framebuffer is needed for the desktop; a working PS/2 keyboard path is needed
+  to use it.
+- The project has no validated minimum RAM, supported-device list, or physical
+  machine compatibility list. The QEMU examples use 256 MiB as a test
+  configuration, not as a published minimum.
+- The existing `make iso` target stages the kernel and Limine BIOS/UEFI boot
+  images into a hybrid boot ISO. No ISO was generated or boot-verified in the
+  Phase 20 environment because Limine and `xorriso` were unavailable.
+
+## Build and live preview
+
+Install stable Rust with the `x86_64-unknown-none` target, Limine 8.x files,
+`xorriso`, and QEMU for emulator testing:
+
+```sh
+cargo test --lib --target x86_64-unknown-linux-gnu
+cargo build --release --target x86_64-unknown-none
+make iso LIMINE_DIR=/path/to/limine
+qemu-system-x86_64 -m 256M -cdrom build/nepos.iso -serial stdio
+```
+
+The ISO boots the kernel directly into the desktop preview when Limine supplies
+the required memory map/HHDM and a usable framebuffer and PS/2 keyboard are
+available. This is not a graphical installer. The current Files app has no
+physical storage driver or mounted filesystem and displays unavailable storage.
+
+## Installation, recovery, and firmware
+
+Disk installation, partition creation, formatting, installer UI, first-run
+account setup, boot repair, recovery console, restore environment, shutdown,
+and reboot are not implemented. No physical disk is written by the current
+system. The Limine menu has no recovery or safe-graphics entry.
+
+The repository includes MBR/GPT parsing, FAT32 fixture-backed operations,
+bounded recovery records, and a firmware-update safety foundation. These are
+not a disk installer, a recovery environment, or a firmware flashing
+implementation. Firmware table discovery, vendor catalog access, firmware
+staging, a platform flashing backend, post-reboot verification, and
+hardware-verified recovery remain unavailable; see [firmware.md](./firmware.md).
+Do not flash firmware or use a physical disk for testing.
+
+## Desktop and watermark
+
+The desktop shell provides a software framebuffer renderer, bounded windows,
+taskbar/launcher, icon interactions, Explorer interface, cursor rendering, and
+theme/wallpaper foundations. Login, lock-screen, multi-monitor, virtual
+desktop, dynamic display scaling, full-screen application, and persistent user
+profile behavior are not implemented.
+
+The bottom-right watermark is composited between desktop icons and application
+windows. It uses package version metadata and the build channel selected by
+`NEPOS_BUILD_CHANNEL` (`development`, `beta`, `rc`, or `stable`; default
+`development`). Stable builds omit it. It is not a separate process and does
+not add input handling. The current shell has no login, installer, recovery, or
+full-screen mode to validate suppression in those environments.
+
+## Security, privacy, and licensing
+
+The kernel has no product-key or activation flow. Account, credential, update,
+and permission primitives are in-memory APIs and are not a persistent login
+boundary; the current desktop has no login screen or user isolation.
+
+The source tree has no root `LICENSE` file. A redistribution license and full
+third-party notice bundle must be selected and reviewed before publishing a
+binary release. Cargo dependency license expressions are declared in registry
+metadata and locked in `Cargo.lock`; direct runtime dependencies include
+Argon2, ed25519-dalek, Limine, subtle, and zeroize. This list is not a substitute
+for shipping the notices required by the complete locked dependency graph.
+
+## Known limitations and troubleshooting
+
+- No storage, USB host, physical network, Wi-Fi, Bluetooth, audio, battery,
+  printer, scanner, or graphics acceleration driver is active.
+- Account and settings stores are volatile. User login, independent
+  applications, service boot management, process isolation, and persistent
+  profiles are unavailable.
+- Network, audio, hardware diagnostics, and firmware APIs must not be read as
+  proof of detected or compatible hardware.
+- For boot diagnostics, connect the serial console to COM1 (`-serial stdio` in
+  QEMU). Boot failures and unsupported hardware are reported there; there is no
+  graphical recovery/log viewer.
+- QEMU, Limine, and `xorriso` are required for an actual ISO boot test. Host
+  unit tests and a bare-metal build do not establish bootability or hardware
+  compatibility.

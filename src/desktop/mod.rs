@@ -6,6 +6,7 @@ pub mod start_menu;
 pub mod taskbar;
 pub mod theme;
 pub mod wallpaper;
+pub mod watermark;
 pub mod window;
 
 pub mod input;
