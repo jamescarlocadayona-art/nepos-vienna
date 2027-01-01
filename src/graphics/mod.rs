@@ -4,6 +4,7 @@ pub mod display;
 pub mod drawing;
 pub mod font;
 pub mod framebuffer;
+pub mod gpu;
 pub mod image;
 pub mod surface;
 pub mod text;

@@ -7,6 +7,7 @@ use nepos_kernel::{
         drawing::{self, Rect, TextAlign},
         font::BasicFont,
         framebuffer::FramebufferSurface,
+        gpu::GpuInventory,
         text::draw_text,
     },
     hal::Resource,
@@ -228,6 +229,8 @@ fn report_acpi(boot_info: &BootInfo<'_>) {
 fn report_pci() {
     let mut access = crate::arch::x86_64::pci::LegacyConfigAccess::new();
     let mut network_registry = HardwareCompatibilityRegistry::<32>::new();
+    let mut gpu_inventory = GpuInventory::<32>::new();
+    let mut gpu_inventory_full = false;
     match pci::enumerate(&mut access, |device| {
         kprintln!(
             "PCI {:02x}:{:02x}.{} {:04x}:{:04x} class={:02x}:{:02x}:{:02x}",
@@ -249,11 +252,39 @@ fn report_pci() {
                 identity.status
             );
         }
+        match gpu_inventory.register_pci(&device) {
+            Ok(Some(adapter)) => kprintln!(
+                "GPU: {} {:04x}:{:04x}, {} controller at PCI {:02x}:{:02x}.{}; VRAM and outputs not reported by PCI class data",
+                adapter.vendor.name(),
+                adapter.vendor_id,
+                adapter.device_id,
+                adapter.controller.name(),
+                adapter.bus,
+                adapter.device,
+                adapter.function
+            ),
+            Ok(None) => {}
+            Err(error) => {
+                gpu_inventory_full = true;
+                kprintln!("GPU: adapter inventory limit reached: {:?}", error);
+            }
+        }
     }) {
         Ok(count) => kprintln!(
             "PCI: {} functions enumerated using legacy config space (segment 0, 256-byte registers)",
             count
         ),
         Err(error) => kprintln!("PCI: enumeration failed: {:?}", error),
+    }
+    if gpu_inventory.count() == 0 {
+        kprintln!("GPU: no PCI display-class adapters detected");
+    } else {
+        kprintln!(
+            "GPU: {} display adapter(s) enumerated; no NepOS hardware GPU driver is loaded, software rendering remains active",
+            gpu_inventory.count()
+        );
+    }
+    if gpu_inventory_full {
+        kprintln!("GPU: inventory is incomplete; additional adapters may not be listed");
     }
 }
