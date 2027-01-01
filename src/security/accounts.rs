@@ -73,6 +73,8 @@ pub enum Capability {
     ManageOwnProfile = 6,
     ManageServices = 7,
     ReadSystemLogs = 8,
+    ManageAudio = 9,
+    CaptureAudio = 10,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -89,12 +91,15 @@ impl PermissionSet {
             | (1 << Capability::PowerControl as u8)
             | (1 << Capability::ManageOwnProfile as u8)
             | (1 << Capability::ManageServices as u8)
-            | (1 << Capability::ReadSystemLogs as u8),
+            | (1 << Capability::ReadSystemLogs as u8)
+            | (1 << Capability::ManageAudio as u8)
+            | (1 << Capability::CaptureAudio as u8),
     );
     pub const STANDARD_USER: Self = Self(
         (1 << Capability::ChangeOwnPassword as u8)
             | (1 << Capability::UseDesktop as u8)
-            | (1 << Capability::ManageOwnProfile as u8),
+            | (1 << Capability::ManageOwnProfile as u8)
+            | (1 << Capability::ManageAudio as u8),
     );
     pub const GUEST: Self =
         Self((1 << Capability::UseDesktop as u8) | (1 << Capability::ManageOwnProfile as u8));

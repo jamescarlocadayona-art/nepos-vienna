@@ -31,6 +31,7 @@ Limine is selected for both legacy BIOS and UEFI. The repository did not contain
 - `storage`: bounded block-device registry, PCI storage-controller classification, MBR/GPT partition parsers, FAT32 volume operations, and mount-table/VFS path/handle contracts.
 - `network`: bounded packet parsers and structures for Ethernet, IPv4, IPv6, ARP, ICMP, UDP and TCP; loopback device, route table, DHCP/DNS state, socket table and firewall rule interfaces. No physical network driver or application syscall integration is present.
 - `network/hardware`: PCI network-class/vendor identification and explicit Ethernet link-capability types. Intel/Realtek/AMD/Virtio/generic controllers are architecture-prepared only; no vendor register driver or physical link claim is made. Jandy, Ruijie, and Reyee status is documented separately.
+- `audio`: bounded PCM format/buffer/stream/mixer primitives, WAV PCM header parsing, device capability interfaces, gain/balance effects, account-gated recording state, sample-rate conversion, and system-sound configuration. No HDA/AC97/USB/QEMU hardware driver or codec decoder is active.
 
 ## Implemented boundaries and limitations
 
