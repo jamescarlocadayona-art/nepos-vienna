@@ -1,4 +1,5 @@
 pub mod composition;
+pub mod explorer;
 pub mod icons;
 pub mod shell;
 pub mod start_menu;
@@ -12,6 +13,7 @@ pub mod input;
 pub enum DesktopError {
     InvalidSurface,
     Graphics(crate::graphics::GraphicsError),
+    Explorer(explorer::ExplorerError),
     Window(window::WindowError),
 }
 
@@ -24,5 +26,11 @@ impl From<crate::graphics::GraphicsError> for DesktopError {
 impl From<window::WindowError> for DesktopError {
     fn from(error: window::WindowError) -> Self {
         Self::Window(error)
+    }
+}
+
+impl From<explorer::ExplorerError> for DesktopError {
+    fn from(error: explorer::ExplorerError) -> Self {
+        Self::Explorer(error)
     }
 }

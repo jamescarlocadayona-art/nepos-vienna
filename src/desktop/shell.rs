@@ -9,17 +9,19 @@ use crate::graphics::{
 };
 
 use super::{
+    explorer::{Explorer, NoStorageSource},
     icons::IconManager,
     input,
     start_menu::StartMenu,
     taskbar::{NotificationArea, Taskbar, TaskbarAction},
     theme::{Theme, Wallpaper},
-    window::{AppId, WindowId, WindowManager, TASKBAR_HEIGHT},
+    window::{AppId, WindowId, WindowManager, SURFACE_HEIGHT, SURFACE_WIDTH, TASKBAR_HEIGHT},
     DesktopError,
 };
 
 pub struct DesktopShell<'a> {
     windows: WindowManager<'a>,
+    explorer: Explorer,
     theme: Theme,
     wallpaper: Wallpaper,
     icons: IconManager,
@@ -48,6 +50,7 @@ impl<'a> DesktopShell<'a> {
         windows.create_window(AppId::SystemInfo)?;
         Ok(Self {
             windows,
+            explorer: Explorer::new(),
             theme: Theme::nepos_vienna_aero(),
             wallpaper: Wallpaper::Vienna,
             icons: IconManager::new(),
@@ -200,6 +203,14 @@ impl<'a> DesktopShell<'a> {
             }
             return Ok(());
         }
+        if !self.start_menu.open {
+            if let Some(id) = self.focused_explorer_window() {
+                if self.explorer.handle_key(code, pressed) {
+                    self.render_explorer_surface(id)?;
+                    return Ok(());
+                }
+            }
+        }
         if code == input::KEY_ESCAPE {
             self.start_menu.close();
             self.context_open = false;
@@ -308,7 +319,23 @@ impl<'a> DesktopShell<'a> {
             return Ok(());
         }
         self.last_icon_click = None;
-        self.windows.pointer_down(x, y)?;
+        if let Some(id) = self.windows.pointer_down(x, y)? {
+            if self
+                .windows
+                .window_info(id)
+                .is_some_and(|window| window.app == AppId::Files)
+            {
+                if let Some((local_x, local_y, client_width, client_height)) =
+                    self.windows.client_coordinates(id, x, y)
+                {
+                    let surface_x = local_x * SURFACE_WIDTH / client_width;
+                    let surface_y = local_y * SURFACE_HEIGHT / client_height;
+                    if self.explorer.handle_pointer(surface_x, surface_y) {
+                        self.render_explorer_surface(id)?;
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -333,9 +360,30 @@ impl<'a> DesktopShell<'a> {
             .map(|window| window.id);
         if let Some(id) = existing {
             self.windows.restore(id)?;
+            if app == AppId::Files {
+                self.render_explorer_surface(id)?;
+            }
             return Ok(id);
         }
-        self.windows.create_window(app).map_err(DesktopError::from)
+        let id = self.windows.create_window(app)?;
+        if app == AppId::Files {
+            self.render_explorer_surface(id)?;
+        }
+        Ok(id)
+    }
+
+    fn focused_explorer_window(&self) -> Option<WindowId> {
+        let id = self.windows.focused()?;
+        self.windows
+            .window_info(id)
+            .filter(|window| window.app == AppId::Files)
+            .map(|window| window.id)
+    }
+
+    fn render_explorer_surface(&mut self, id: WindowId) -> Result<(), DesktopError> {
+        let mut surface = self.windows.surface_mut(id)?;
+        self.explorer.render(&mut surface, &NoStorageSource)?;
+        Ok(())
     }
 
     fn render_context_menu<T: RasterTarget>(&self, target: &mut T) -> Result<(), GraphicsError> {
@@ -462,7 +510,7 @@ fn draw_pointer<T: RasterTarget>(target: &mut T, x: i32, y: i32) -> Result<(), G
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::window::{MAX_WINDOWS, SURFACE_HEIGHT, SURFACE_WIDTH};
+    use crate::desktop::window::{MAX_WINDOWS, SURFACE_HEIGHT, SURFACE_WIDTH, TITLE_HEIGHT};
     use crate::graphics::surface::{RasterTarget, Surface};
 
     const W: usize = 800;
@@ -644,10 +692,62 @@ mod tests {
                 buttons: 1,
             })
             .unwrap();
-        assert!(desktop
+        let id = desktop
             .window_manager()
             .windows()
-            .any(|window| window.app == AppId::Files));
+            .find(|window| window.app == AppId::Files)
+            .unwrap()
+            .id;
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 0,
+            })
+            .unwrap();
+
+        let window = desktop.window_manager().window_info(id).unwrap();
+        let client_width = window.width as usize - 16;
+        let client_height = window.height as usize - TITLE_HEIGHT as usize - 13;
+        desktop.pointer_x = window.x + 8 + (180 * client_width / SURFACE_WIDTH) as i32;
+        desktop.pointer_y =
+            window.y + TITLE_HEIGHT as i32 + 5 + (30 * client_height / SURFACE_HEIGHT) as i32;
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 1,
+            })
+            .unwrap();
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 0,
+            })
+            .unwrap();
+        desktop
+            .process_event(InputEvent::Key {
+                code: b'd' as u16,
+                pressed: true,
+            })
+            .unwrap();
+        assert_eq!(desktop.explorer.search_query(), "D");
+
+        desktop.pointer_x = window.x + 8 + (20 * client_width / SURFACE_WIDTH) as i32;
+        desktop.pointer_y =
+            window.y + TITLE_HEIGHT as i32 + 5 + (78 * client_height / SURFACE_HEIGHT) as i32;
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 1,
+            })
+            .unwrap();
+        assert_eq!(
+            desktop.explorer.location(),
+            super::super::explorer::ExplorerLocation::Documents
+        );
     }
 
     #[test]

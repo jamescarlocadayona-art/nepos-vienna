@@ -9,6 +9,7 @@ use crate::graphics::{
 
 use super::{
     composition::{self, WindowSurfaceView},
+    explorer::{Explorer, ExplorerError, NoStorageSource},
     theme::Theme,
 };
 
@@ -16,7 +17,7 @@ pub const MAX_WINDOWS: usize = 4;
 pub const SURFACE_WIDTH: usize = 240;
 pub const SURFACE_HEIGHT: usize = 136;
 pub const TASKBAR_HEIGHT: usize = 34;
-const TITLE_HEIGHT: i32 = 30;
+pub const TITLE_HEIGHT: i32 = 30;
 const MIN_WIDTH: u32 = 170;
 const MIN_HEIGHT: u32 = 110;
 
@@ -37,7 +38,7 @@ impl AppId {
     pub const fn title(self) -> &'static str {
         match self {
             Self::Welcome => "NEPOS VIENNA",
-            Self::Files => "FILE CABINET",
+            Self::Files => "MY COMPUTER",
             Self::Settings => "SYSTEM SETTINGS",
             Self::SystemInfo => "SYSTEM OVERVIEW",
         }
@@ -66,11 +67,18 @@ pub enum WindowError {
     InvalidGeometry,
     NotFound,
     Graphics(GraphicsError),
+    Explorer(ExplorerError),
 }
 
 impl From<GraphicsError> for WindowError {
     fn from(error: GraphicsError) -> Self {
         Self::Graphics(error)
+    }
+}
+
+impl From<ExplorerError> for WindowError {
+    fn from(error: ExplorerError) -> Self {
+        Self::Explorer(error)
     }
 }
 
@@ -504,6 +512,36 @@ impl<'a> WindowManager<'a> {
         .map_err(WindowError::from)
     }
 
+    pub fn client_coordinates(
+        &self,
+        id: WindowId,
+        x: i32,
+        y: i32,
+    ) -> Option<(usize, usize, usize, usize)> {
+        let index = self.find_index(id)?;
+        let window = self.windows[index]?;
+        if window.state == WindowState::Minimized {
+            return None;
+        }
+        let client_x = window.x + 8;
+        let client_y = window.y + TITLE_HEIGHT + 5;
+        let client_width = window.width.saturating_sub(16) as usize;
+        let client_height = window.height.saturating_sub(TITLE_HEIGHT as u32 + 13) as usize;
+        if x < client_x
+            || y < client_y
+            || (x as i64) >= client_x as i64 + client_width as i64
+            || (y as i64) >= client_y as i64 + client_height as i64
+        {
+            return None;
+        }
+        Some((
+            (x - client_x) as usize,
+            (y - client_y) as usize,
+            client_width,
+            client_height,
+        ))
+    }
+
     fn paint_app_surface(&mut self, index: usize, app: AppId) -> Result<(), WindowError> {
         let start = index * self.surface_size;
         let mut surface = Surface::new(
@@ -514,15 +552,16 @@ impl<'a> WindowManager<'a> {
             self.format,
         )?;
         drawing::clear(&mut surface, Color::rgb(240, 246, 249))?;
+        if app == AppId::Files {
+            Explorer::new().render(&mut surface, &NoStorageSource)?;
+            return Ok(());
+        }
         let (heading, lines): (&str, &[&str]) = match app {
             AppId::Welcome => (
                 "WELCOME TO NEPOS",
                 &["VIENNA DESKTOP", "A NEW SESSION IS READY."],
             ),
-            AppId::Files => (
-                "FILE CABINET",
-                &["HOME", "DOCUMENTS", "PICTURES", "NO VOLUMES MOUNTED"],
-            ),
+            AppId::Files => ("MY COMPUTER", &["NO VOLUMES MOUNTED"]),
             AppId::Settings => (
                 "SYSTEM SETTINGS",
                 &[
