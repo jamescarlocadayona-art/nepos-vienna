@@ -11,6 +11,11 @@ pub fn init() -> ! {
         Ok(info) => info,
         Err(error) => panic_message(error),
     };
+    kprintln!(
+        "initramfs: validated {} entries; read-only",
+        boot_info.initramfs.entry_count()
+    );
+    kprintln!("boot environment: {:?}", boot_info.environment);
     if let Some(response) = boot_info.framebuffer {
         if let Some(framebuffer) = response.framebuffers().next() {
             if let Ok(info) = FramebufferInfo::from_limine(&framebuffer) {
@@ -105,6 +110,6 @@ pub extern "C" fn kernel_unhandled_interrupt() -> ! {
 }
 
 fn panic_message(message: &'static str) -> ! {
-    let _ = message;
+    kprintln!("boot failure: {}", message);
     crate::crash_screen::stop(nepos_kernel::crash::CrashKind::BootFailure, None, None)
 }

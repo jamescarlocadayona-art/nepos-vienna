@@ -15,7 +15,9 @@ host-tested code from features that still need platform support.
   machine compatibility list. The QEMU examples use 256 MiB as a test
   configuration, not as a published minimum.
 - The existing `make iso` target stages the kernel and Limine BIOS/UEFI boot
-  images into a hybrid boot ISO. An ISO generated with Limine 8.7.0 and
+  images plus a read-only `newc` initramfs into a hybrid boot ISO. The kernel
+  validates the Limine module and exposes the archive read-only. This is not a
+  persistent root filesystem. An ISO generated with Limine 8.7.0 and
   `xorriso` 1.5.6 was boot-tested with QEMU 8.2.2 under SeaBIOS and OVMF UEFI.
   Both paths reached the NepOS desktop at 1280x800. This verifies emulator
   startup only, not physical hardware compatibility or user input.

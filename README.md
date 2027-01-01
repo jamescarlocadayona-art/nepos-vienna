@@ -4,13 +4,13 @@ NepOS Vienna is an x86_64 kernel project using the Limine boot protocol, which s
 
 ## Status
 
-Phase 1 through Phase 3 foundations remain in progress; no phase is claimed complete. The kernel initializes serial logging, physical-frame and bounded-heap allocators, GDT/IDT, CPU feature detection, and page-table mapping primitives. Phase 2 adds validated ACPI discovery, PCI enumeration, PIC IRQ registration, and HAL/device interfaces. Phase 3 adds a software graphics core, checked Limine framebuffer output, RGB pixel conversion, clipped 2D drawing, alpha blending, bitmap fonts, and BMP decoding. Phase 4 now includes a kernel-integrated desktop shell, window manager, four independent app surfaces, taskbar/launcher, Aero-style software composition, and polled PS/2 input. The Files app contains a Longhorn-inspired Explorer with navigation, search, and selection; storage remains unavailable because no storage driver or filesystem exists. Phase 5 now has no-std account, Argon2id credential, permission, and logical-session primitives, but accounts are volatile and there is no boot login, profile filesystem, or ring-3 isolation. Phase 6 now has bounded no-std service lifecycle, kernel-only IPC, volatile configuration, log-history, and notification primitives. These are not yet boot-managed or exposed through a desktop service console; persistence, scheduled background processes, user-space IPC, and device-specific services remain unavailable. No phase is claimed complete.
+Phase 1 through Phase 3 foundations remain in progress; no phase is claimed complete. The kernel initializes serial logging, physical-frame and bounded-heap allocators, GDT/IDT, CPU feature detection, and page-table mapping primitives. Limine loads a bounded, read-only `newc` initramfs containing live-boot configuration and build metadata. This is not a persistent root filesystem. Phase 2 adds validated ACPI discovery, PCI enumeration, PIC IRQ registration, and HAL/device interfaces. Phase 3 adds a software graphics core, checked Limine framebuffer output, RGB pixel conversion, clipped 2D drawing, alpha blending, bitmap fonts, and BMP decoding. Phase 4 now includes a kernel-integrated desktop shell, window manager, four independent app surfaces, taskbar/launcher, Aero-style software composition, and polled PS/2 input. The Files app contains a Longhorn-inspired Explorer with navigation, search, and selection; persistent storage remains unavailable because no block-device driver or persistent filesystem is mounted. Phase 5 now has no-std account, Argon2id credential, permission, and logical-session primitives, but accounts are volatile and there is no boot login, profile filesystem, or ring-3 isolation. Phase 6 now has bounded no-std service lifecycle, kernel-only IPC, volatile configuration, log-history, and notification primitives. These are not yet boot-managed or exposed through a desktop service console; persistence, scheduled background processes, user-space IPC, and device-specific services remain unavailable. No phase is claimed complete.
 
 The driver framework is mostly infrastructure. The 8042 PS/2 keyboard/optional mouse driver polls real controller events, but input has not been exercised in an emulator. The kernel now reaches its 1280x800 desktop in QEMU through both SeaBIOS and OVMF UEFI; physical hardware and device compatibility have not been verified. Storage, USB input, APIC integration, automatic ECAM mapping, timer delivery, SMP startup, scheduler, and userspace are not implemented. Window apps are shell demos, not isolated processes. Background blur, timed animations, network/battery/volume devices, power control, PNG/JPEG decoding, TrueType loading, dynamic display modes, and GPU acceleration are unsupported.
 
 ## Build and boot
 
-Requirements: stable Rust with the `x86_64-unknown-none` target. `make iso` additionally needs Limine 8.x release files, its host `limine` utility, and `xorriso`; QEMU is required for emulator boot tests.
+Requirements: stable Rust with the `x86_64-unknown-none` target and Python 3 for the deterministic initramfs builder. `make iso` additionally needs Limine 8.x release files, its host `limine` utility, and `xorriso`; QEMU is required for emulator boot tests.
 
 ```sh
 make build
@@ -18,7 +18,7 @@ make test
 make iso LIMINE_DIR=/path/to/limine
 ```
 
-`make iso` stages the kernel, Limine config, and Limine BIOS/UEFI binaries into `build/iso`, creates `build/nepos.iso`, and installs the Limine BIOS stage. The linker produces `target/x86_64-unknown-none/release/nepos-kernel`.
+`make iso` stages the kernel, read-only initramfs, Limine config, and Limine BIOS/UEFI binaries into `build/iso`, creates `build/nepos.iso`, and installs the Limine BIOS stage. The linker produces `target/x86_64-unknown-none/release/nepos-kernel`. The initramfs format and its limitations are described in [docs/initramfs.md](./docs/initramfs.md).
 
 The ISO was built with Limine 8.7.0 and verified under QEMU 8.2.2 with SeaBIOS and OVMF UEFI; both runs reached the desktop at 1280x800. The QEMU examples use `-serial stdio` to show kernel logs:
 
@@ -27,7 +27,7 @@ qemu-system-x86_64 -m 256M -cdrom build/nepos.iso -serial stdio
 qemu-system-x86_64 -m 256M -bios /path/to/OVMF_CODE.fd -cdrom build/nepos.iso -serial stdio
 ```
 
-The QEMU test confirms kernel startup and desktop initialization only; it does not verify PS/2 interaction, storage, networking, physical hardware, installation, or recovery.
+The QEMU test confirms kernel startup, initramfs handoff/validation, and desktop initialization only; it does not verify PS/2 interaction, storage, networking, physical hardware, installation, or recovery.
 
 ## Safety and integration notes
 

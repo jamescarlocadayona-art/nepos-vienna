@@ -21,6 +21,7 @@ pub mod firmware;
 pub mod graphics;
 pub mod hal;
 pub mod hardware;
+pub mod initramfs;
 pub mod network;
 pub mod pci;
 pub mod peripherals;
