@@ -1,4 +1,4 @@
-pub const COLLECTION_APP_COUNT: usize = 100;
+pub const COLLECTION_APP_COUNT: usize = 107;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CollectionCategory {
@@ -31,7 +31,7 @@ pub struct CollectionApp {
     pub status: ImplementationStatus,
 }
 
-pub const COLLECTION_APPS: [CollectionApp; 100] = [
+pub const COLLECTION_APPS: [CollectionApp; 107] = [
     app(1, "NepOS Theme Studio", "Customize Aero themes and accent colors.", CollectionCategory::Personalization, "nepos-theme-studio", "bin/nepos-theme-studio.napp", ImplementationStatus::Implemented),
     app(2, "Wallpaper Studio", "Browse, preview, and arrange wallpapers.", CollectionCategory::Personalization, "nepos-wallpaper-studio", "bin/wallpaper-studio.napp", ImplementationStatus::Implemented),
     app(3, "NepOS Widgets", "Manage bounded desktop widgets.", CollectionCategory::Personalization, "nepos-widgets", "bin/widgets.napp", ImplementationStatus::AwaitingSubsystem),
@@ -132,6 +132,13 @@ pub const COLLECTION_APPS: [CollectionApp; 100] = [
     app(98, "Hardware Diagnostics", "Report real CPU, memory, PCI, and storage evidence.", CollectionCategory::Hardware, "nepos-diagnostics", "bin/hardware-diagnostics.napp", ImplementationStatus::Implemented),
     app(99, "Battery Health Monitor", "Battery state requires a hardware driver.", CollectionCategory::Hardware, "nepos-battery", "bin/battery.napp", ImplementationStatus::AwaitingSubsystem),
     app(100, "Game Center", "Launch original local game apps.", CollectionCategory::Games, "nepos-game-center", "bin/game-center.napp", ImplementationStatus::Implemented),
+    app(101, "NepOS Cellular Manager", "Inspect and configure an identified modem when a supported backend is available.", CollectionCategory::Hardware, "nepos-cellular", "bin/cellular-manager.napp", ImplementationStatus::AwaitingSubsystem),
+    app(102, "NepOS SIM Manager", "Review SIM state and use a supported modem unlock backend.", CollectionCategory::Communication, "nepos-sim-manager", "bin/sim-manager.napp", ImplementationStatus::AwaitingSubsystem),
+    app(103, "NepOS Dialler", "Voice calling requires a verified voice-capable modem and carrier service.", CollectionCategory::Communication, "nepos-dialler", "bin/dialler.napp", ImplementationStatus::AwaitingSubsystem),
+    app(104, "NepOS Messaging", "SMS transport requires a verified modem backend; the core includes bounded message and encoding APIs.", CollectionCategory::Communication, "nepos-messaging", "bin/messaging.napp", ImplementationStatus::AwaitingSubsystem),
+    app(105, "NepOS Ringtone Manager", "Ringtone playback integration awaits telephony and notification UI support.", CollectionCategory::Communication, "nepos-ringtone-manager", "bin/ringtone-manager.napp", ImplementationStatus::AwaitingSubsystem),
+    app(106, "NepOS SMS Tone Manager", "SMS tone playback integration awaits telephony and notification UI support.", CollectionCategory::Communication, "nepos-sms-tone-manager", "bin/sms-tone-manager.napp", ImplementationStatus::AwaitingSubsystem),
+    app(107, "NepOS Voicemail Manager", "Voicemail settings are carrier-specific and require a verified modem backend.", CollectionCategory::Communication, "nepos-voicemail", "bin/voicemail.napp", ImplementationStatus::AwaitingSubsystem),
 ];
 
 const fn app(
@@ -197,7 +204,7 @@ pub const OPTIONAL_PACKAGES: [OptionalPackage; 10] = [
     package(5, "NepOS EducationPack", "Offline education and study tools.", &[58, 64, 65, 66, 67]),
     package(6, "NepOS BusinessPack", "Local finance, inventory, and reporting tools.", &[69, 70, 71, 72, 73, 74, 76, 77, 78, 79, 80, 81, 82]),
     package(7, "NepOS SecurityPack", "Privacy, permission, health, and certificate tools.", &[23, 25, 26, 27, 31, 32, 35]),
-    package(8, "NepOS NetworkPack", "Network-oriented communication and hardware tools.", &[13, 18, 20, 96, 97, 98]),
+    package(8, "NepOS NetworkPack", "Network-oriented communication and hardware tools.", &[13, 18, 20, 96, 97, 98, 101, 102, 103, 104, 105, 106, 107]),
     package(9, "NepOS GamePack", "Local NepOS games and the game center.", &[100]),
     package(10, "NepOS DeveloperPack", "Developer utilities and application metadata.", &[50, 51, 82, 89]),
 ];
@@ -214,11 +221,19 @@ const fn package(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::applications::sha256;
 
     #[test]
     fn collection_catalog_contains_unique_ids_and_names() {
-        assert_eq!(CollectionCatalog::len(), 100);
-        assert_eq!(CollectionCatalog::find_id(69).unwrap().name, "NepOS Finance");
+        assert_eq!(CollectionCatalog::len(), 107);
+        assert_eq!(
+            CollectionCatalog::find_id(104).unwrap().status,
+            ImplementationStatus::AwaitingSubsystem
+        );
+        assert_eq!(
+            CollectionCatalog::find_id(69).unwrap().name,
+            "NepOS Finance"
+        );
         assert_eq!(CollectionCatalog::find_name("NEPOS CALCULATOR"), None);
         assert!(CollectionCatalog::search("NepOS").count() > 0);
     }

@@ -37,7 +37,7 @@ The repository now includes a centralized application-icon catalog, 23 original 
 
 ## Phase 17 Collection II application ecosystem
 
-Collection II adds a 100-entry application catalog, 10 optional `.npkg` package records, desktop AppId variants, and Rust foundations for finance, offline periodic-table lookup, file checksums, and Sudoku. Catalog status distinguishes implemented APIs from interfaces awaiting real storage, hardware, network, or codec subsystems. See `docs/collection-ii.md`.
+Collection II adds a 107-entry application catalog, 10 optional `.npkg` package records, desktop AppId variants, and Rust foundations for finance, offline periodic-table lookup, file checksums, Sudoku, and cellular communication. Catalog status distinguishes implemented APIs from interfaces awaiting real storage, hardware, network, or codec subsystems. Cellular capabilities and hardware limitations are documented in `docs/cellular.md`; see also `docs/collection-ii.md`.
 
 ## Phase 15 security and updates
 

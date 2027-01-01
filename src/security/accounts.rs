@@ -76,6 +76,10 @@ pub enum Capability {
     ManageAudio = 9,
     CaptureAudio = 10,
     ManageNetwork = 11,
+    UseTelephony = 12,
+    ReadPrivateMessages = 13,
+    ManageCalls = 14,
+    ReadSimIdentity = 15,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -95,7 +99,11 @@ impl PermissionSet {
             | (1 << Capability::ReadSystemLogs as u8)
             | (1 << Capability::ManageAudio as u8)
             | (1 << Capability::CaptureAudio as u8)
-            | (1 << Capability::ManageNetwork as u8),
+            | (1 << Capability::ManageNetwork as u8)
+            | (1 << Capability::UseTelephony as u8)
+            | (1 << Capability::ReadPrivateMessages as u8)
+            | (1 << Capability::ManageCalls as u8)
+            | (1 << Capability::ReadSimIdentity as u8),
     );
     pub const STANDARD_USER: Self = Self(
         (1 << Capability::ChangeOwnPassword as u8)
@@ -773,6 +781,15 @@ mod tests {
     }
 
     static AUTHORIZATION_TEST_SERVICE: AuthorizationTestService = AuthorizationTestService;
+
+    #[test]
+    fn cellular_permissions_are_not_granted_by_default_to_standard_users() {
+        assert!(!PermissionSet::STANDARD_USER.allows(Capability::UseTelephony));
+        assert!(!PermissionSet::STANDARD_USER.allows(Capability::ReadPrivateMessages));
+        assert!(!PermissionSet::STANDARD_USER.allows(Capability::ManageCalls));
+        assert!(!PermissionSet::STANDARD_USER.allows(Capability::ReadSimIdentity));
+        assert!(PermissionSet::ADMINISTRATOR.allows(Capability::UseTelephony));
+    }
 
     #[test]
     fn account_auth_permissions_password_change_and_lockable_sessions() {

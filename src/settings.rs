@@ -8,6 +8,7 @@ pub enum SettingsCategory {
     Display,
     Sound,
     NetworkInternet,
+    Cellular,
     Devices,
     Bluetooth,
     Accounts,
@@ -22,12 +23,13 @@ pub enum SettingsCategory {
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::System,
         Self::Personalization,
         Self::Display,
         Self::Sound,
         Self::NetworkInternet,
+        Self::Cellular,
         Self::Devices,
         Self::Bluetooth,
         Self::Accounts,
@@ -48,6 +50,7 @@ impl SettingsCategory {
             Self::Display => "Display",
             Self::Sound => "Sound",
             Self::NetworkInternet => "Network & Internet",
+            Self::Cellular => "Cellular",
             Self::Devices => "Devices",
             Self::Bluetooth => "Bluetooth",
             Self::Accounts => "Accounts",
@@ -130,6 +133,12 @@ pub enum SettingKey {
     OutputMuted,
     MicrophoneVolume,
     NetworkAutoDhcp,
+    CellularRadioEnabled,
+    MobileDataEnabled,
+    RoamingAllowed,
+    PreferredSimSlot,
+    PreferredNetworkTechnology,
+    MobileDataWarningBytes,
     FirewallEnabled,
     TextScale,
     HighContrast,
@@ -366,6 +375,9 @@ fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), Settings
             | SettingKey::DesktopIcons
             | SettingKey::OutputMuted
             | SettingKey::NetworkAutoDhcp
+            | SettingKey::CellularRadioEnabled
+            | SettingKey::MobileDataEnabled
+            | SettingKey::RoamingAllowed
             | SettingKey::FirewallEnabled
             | SettingKey::HighContrast
             | SettingKey::ReducedAnimations
@@ -397,7 +409,10 @@ fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), Settings
             | SettingKey::ScrollSpeed
             | SettingKey::CursorTheme
             | SettingKey::WallpaperFit
-            | SettingKey::SpotlightInterval,
+            | SettingKey::SpotlightInterval
+            | SettingKey::PreferredSimSlot
+            | SettingKey::PreferredNetworkTechnology
+            | SettingKey::MobileDataWarningBytes,
             SettingValue::Unsigned(value),
         ) => match key {
             SettingKey::MasterVolume | SettingKey::MicrophoneVolume => {
@@ -451,6 +466,20 @@ fn validate_setting(key: SettingKey, value: SettingValue) -> Result<(), Settings
                     Err(SettingsError::InvalidValue)
                 }
             }
+            SettingKey::PreferredSimSlot => {
+                if value <= 16 {
+                    Ok(())
+                } else {
+                    Err(SettingsError::InvalidValue)
+                }
+            }
+            SettingKey::PreferredNetworkTechnology => {
+                if value <= 4 {
+                    Ok(())
+                } else {
+                    Err(SettingsError::InvalidValue)
+                }
+            }
             _ => Ok(()),
         },
         _ => Err(SettingsError::InvalidValue),
@@ -463,7 +492,7 @@ mod tests {
 
     #[test]
     fn settings_categories_and_control_panel_modes_are_complete() {
-        assert_eq!(SettingsCategory::ALL.len(), 16);
+        assert_eq!(SettingsCategory::ALL.len(), 17);
         assert_eq!(
             SettingsCategory::NetworkInternet.title(),
             "Network & Internet"
@@ -484,6 +513,17 @@ mod tests {
         assert_eq!(
             validate_setting(SettingKey::Theme, SettingValue::Theme(ThemeKind::Classic),),
             Ok(())
+        );
+        assert_eq!(
+            validate_setting(SettingKey::MobileDataEnabled, SettingValue::Boolean(true)),
+            Ok(())
+        );
+        assert_eq!(
+            validate_setting(
+                SettingKey::PreferredNetworkTechnology,
+                SettingValue::Unsigned(5)
+            ),
+            Err(SettingsError::InvalidValue)
         );
     }
 }

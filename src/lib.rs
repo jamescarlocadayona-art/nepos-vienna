@@ -9,6 +9,7 @@ pub mod applications;
 pub mod assets;
 pub mod collection_ii;
 pub mod audio;
+pub mod cellular;
 pub mod cpu;
 pub mod cursor;
 pub mod desktop;
