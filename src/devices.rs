@@ -1,6 +1,7 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeviceError {
     NotInitialized,
+    AlreadyInitialized,
     Unsupported,
     Timeout,
     InvalidBuffer,

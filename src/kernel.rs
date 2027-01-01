@@ -1,6 +1,7 @@
 use core::panic::PanicInfo;
 
 use crate::{arch::x86_64, boot, drivers::serial, hardware_runtime, kprintln, memory};
+use nepos_kernel::hardware::FramebufferInfo;
 
 pub fn init() -> ! {
     serial::init();
@@ -60,6 +61,15 @@ pub fn init() -> ! {
     kprintln!("memory: {} usable frames", frames);
     kprintln!("GDT and IDT initialized; kernel startup complete");
     hardware_runtime::report(&boot_info);
+    if let Some(response) = boot_info.framebuffer {
+        if let Some(framebuffer) = response.framebuffers().next() {
+            match FramebufferInfo::from_limine(&framebuffer) {
+                Ok(info) => crate::desktop_runtime::run(info),
+                Err(error) => kprintln!("desktop: invalid framebuffer metadata: {:?}", error),
+            }
+        }
+    }
+    kprintln!("desktop: no supported boot framebuffer; interactive shell unavailable");
     x86_64::port::halt()
 }
 

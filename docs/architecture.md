@@ -2,7 +2,7 @@
 
 ## Boot and initialization
 
-Limine loads the x86_64 ELF and provides the memory map, higher-half direct map (HHDM), and four-level paging mode. Optional Limine requests collect the RSDP and framebuffer. `_start` establishes the Rust entry call. Initialization order is: serial diagnostics; validate required boot responses; initialize physical frame metadata and the fixed early heap; install GDT and IDT; detect CPU capabilities and enable NX only when supported; remap and mask the legacy PIC; report hardware metadata and initialize the software framebuffer renderer if a supported boot framebuffer is available; halt.
+Limine loads the x86_64 ELF and provides the memory map, higher-half direct map (HHDM), and four-level paging mode. Optional Limine requests collect the RSDP and framebuffer. `_start` establishes the Rust entry call. Initialization order is: serial diagnostics; validate required boot responses; initialize physical frame metadata and the fixed early heap; install GDT and IDT; detect CPU capabilities and enable NX only when supported; remap and mask the legacy PIC; report hardware metadata; if a supported framebuffer is available, initialize the polled PS/2 input path and enter the software desktop loop. If the framebuffer or input controller is unavailable, the kernel reports the limitation and halts.
 
 Limine is selected for both legacy BIOS and UEFI. The repository did not contain a bootloader, build configuration, or existing kernel. The project has not yet been boot-tested under either firmware path.
 
@@ -14,8 +14,12 @@ Limine is selected for both legacy BIOS and UEFI. The repository did not contain
 - `pci`: configuration-access interface and bus/device/function enumeration.
 - `hardware`: Limine memory summary and validated framebuffer metadata.
 - `graphics`: format conversion, alpha/color math, checked RGB framebuffer output, clipped software drawing, bitmap text, BMP decoding, display/output contracts, a dirty-region back buffer, and accelerator/compositor extension points.
+- `desktop`: bounded window manager, independent app surfaces, separate surface-composition engine, Aero theme palette, movable desktop icons, launcher/search/recent list, taskbar, notification interfaces, wallpaper selection, and shell event routing. `ThemeKind` reserves Basic and Classic; only the initial Aero palette is implemented.
+- `desktop_runtime`: kernel-owned framebuffer, window-surface allocation, CMOS clock sampling, and event-driven redraw loop.
 - `hal`: device-resource reservations, checked mapped-MMIO window, port-I/O contract, and driver registration/binding/shutdown lifecycle.
 - `devices`: block, input, PS/2, and USB host-controller contracts.
+- `drivers/ps2`: 8042 keyboard and optional three-button mouse polling driver; no IRQ delivery is required.
+- `drivers/rtc`: CMOS time/date reader used by the taskbar.
 - `hardware_runtime`: startup reporting of RAM map, framebuffer metadata, ACPI tables, and PCI devices.
 - `memory/physical`: frame allocation restricted to firmware-declared usable memory.
 - `memory/heap`: bounded early heap with alignment, split, coalesce, and invalid-free checks.
@@ -35,9 +39,14 @@ Limine is selected for both legacy BIOS and UEFI. The repository did not contain
 - The built-in `BasicFont` covers uppercase ASCII letters, digits, space, and selected punctuation; `BitmapFont` accepts caller-owned glyph data. TrueType font loading/rendering is not implemented.
 - BMP decoding is implemented for uncompressed 24/32-bpp images. PNG and JPEG signatures can be detected, but decoding returns `UnsupportedFormat`; no image library dependency was added.
 - Display refresh is unknown from current boot information, dynamic resolution changes return `Unsupported`, and multi-monitor enumeration is not implemented. `GraphicsAccelerator` is an extension interface only; the working implementation is software rendering.
-- The driver framework reserves declared resources and manages driver lifecycle, but no storage, keyboard, mouse, USB, SATA/AHCI, or NVMe hardware drivers are implemented. Their module definitions are contracts only.
-- The kernel draws a minimal graphics initialization status on the first supported bootloader framebuffer. Emulator and physical hardware output remain unverified. QEMU, bootable ISO assembly, exception fault injection, and BIOS/UEFI tests are required before claiming the phases complete.
+- The window manager supports four simultaneous windows, each with a separate 240x136 software surface backed by the bounded kernel heap. Geometry, title-bar drag, lower-right resize, focus, Z-order, minimize, maximize, restore, close, and taskbar switching are implemented. These are kernel UI windows, not isolated user processes.
+- The shell uses the existing RGB framebuffer and software renderer. Its Aero palette uses alpha blending, glossy title bars, rounded borders, and shadows. Background blur and timed animations are disabled because no accelerated compositor or timer exists. Three built-in vector wallpapers are selectable; loading user image files is not implemented.
+- The application catalog contains four built-in shell apps. The launcher supports filtering, categories, recent launches, keyboard activation, and a settings shortcut. It is not connected to a filesystem, package manager, process scheduler, or user profile service.
+- The PS/2 path polls the 8042 controller for translated set-1 keyboard input and optional mouse packets. It does not generate synthetic input. The PIC remains masked and local interrupts remain disabled. The driver has compiled but has not been exercised on an emulator or physical device.
+- Network, battery, and volume indicators are interfaces only and display unavailable status without a corresponding device/service. The power menu reports that system power control is unavailable; ACPI shutdown/reboot is not implemented.
+- The driver framework reserves declared resources and manages driver lifecycle, but storage, USB, SATA/AHCI, and NVMe hardware drivers remain contracts only.
+- The kernel enters the desktop only when a validated framebuffer and working PS/2 keyboard initialization are available. QEMU, Limine, and `xorriso` were unavailable in the implementation environment. Host tests and the bare-metal build pass, but desktop boot, input behavior, and graphics performance on QEMU or physical hardware remain unverified.
 
 ## Deferred work
 
-APIC/IOAPIC routing, enabling and testing interrupt delivery, timer driver, USB and storage implementations, PS/2 input, ECAM mapping and enumeration, TrueType/PNG/JPEG decoding, dynamic display modes, GPU drivers, multi-monitor support, SMP bring-up, reclaiming bootloader memory, dynamic heap growth, scheduler, userspace, reboot coordination, and NepOS service integration remain future work.
+APIC/IOAPIC routing, enabling and testing interrupt delivery, timer driver, USB and storage implementations, ECAM mapping and enumeration, TrueType/PNG/JPEG decoding, dynamic display modes, GPU drivers, background blur, timed animations, multi-monitor support, SMP bring-up, reclaiming bootloader memory, heap growth, scheduler, userspace, reboot coordination, ACPI power control, and NepOS service integration remain future work.

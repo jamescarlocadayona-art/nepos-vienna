@@ -4,7 +4,7 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-const HEAP_SIZE: usize = 256 * 1024;
+const HEAP_SIZE: usize = 1024 * 1024;
 const ALIGN: usize = 16;
 const MAGIC: u64 = 0x4e45_504f_5348_4541;
 

@@ -4,9 +4,9 @@ NepOS Vienna is an x86_64 kernel project using the Limine boot protocol, which s
 
 ## Status
 
-Phase 1 through Phase 3 foundations are in progress; no phase is claimed complete. The kernel initializes serial logging, physical-frame and bounded-heap allocators, GDT/IDT, CPU feature detection, and page-table mapping primitives. Phase 2 adds validated ACPI discovery, PCI enumeration, PIC IRQ registration, and HAL/device interfaces. Phase 3 adds a software graphics core, checked Limine framebuffer output, RGB pixel conversion, clipped 2D drawing, alpha blending, bitmap fonts, and BMP decoding.
+Phase 1 through Phase 3 foundations remain in progress; no phase is claimed complete. The kernel initializes serial logging, physical-frame and bounded-heap allocators, GDT/IDT, CPU feature detection, and page-table mapping primitives. Phase 2 adds validated ACPI discovery, PCI enumeration, PIC IRQ registration, and HAL/device interfaces. Phase 3 adds a software graphics core, checked Limine framebuffer output, RGB pixel conversion, clipped 2D drawing, alpha blending, bitmap fonts, and BMP decoding. Phase 4 now includes a kernel-integrated desktop shell, window manager, four independent app surfaces, taskbar/launcher, Aero-style software composition, and polled PS/2 input. The bare-metal build and host tests pass, but Phase 4 is not claimed complete until emulator or hardware boot and input testing succeeds.
 
-The current driver framework is infrastructure, not a set of functional device drivers. There is no storage read/write driver, PS/2 or USB input driver, APIC integration, automatic ECAM mapping, timer delivery, SMP startup, scheduler, or userspace. PNG/JPEG decoding, TrueType loading, dynamic display-mode changes, and GPU acceleration are not implemented. Hardware and firmware compatibility have not yet been verified in an emulator or on physical systems.
+The driver framework is mostly infrastructure. The 8042 PS/2 keyboard/optional mouse driver now polls real controller events, but it has not been exercised in an emulator. Storage, USB input, APIC integration, automatic ECAM mapping, timer delivery, SMP startup, scheduler, and userspace are not implemented. Window apps are shell demos, not isolated processes. Background blur, timed animations, network/battery/volume devices, power control, PNG/JPEG decoding, TrueType loading, dynamic display modes, and GPU acceleration are unsupported. Hardware and firmware compatibility have not been verified.
 
 ## Build and boot
 
@@ -27,13 +27,13 @@ qemu-system-x86_64 -m 256M -cdrom build/nepos.iso -serial stdio
 qemu-system-x86_64 -m 256M -bios /path/to/OVMF_CODE.fd -cdrom build/nepos.iso -serial stdio
 ```
 
-QEMU, Limine, and `xorriso` are not installed in the initial development environment, so no emulator boot is claimed here.
+QEMU, Limine, and `xorriso` are not installed in the implementation environment, so no emulator boot is claimed here.
 
 ## Safety and integration notes
 
 - The kernel requires Limine responses for a memory map and HHDM. Missing responses stop boot with a serial panic; there is no success-shaped fallback.
 - Physical frames are allocated only from Limine `USABLE` ranges. Bootloader-reclaimable and executable ranges remain reserved.
-- The kernel heap is a bounded 256 KiB early heap. Exhaustion returns null; no allocator expands the heap yet.
+- The kernel heap is a bounded 1 MiB early heap, including the fixed pool for up to four independent desktop window surfaces. Exhaustion returns null; no allocator expands the heap yet.
 - Virtual mappings use the bootloader-provided four-level page tables and HHDM to access paging structures. Existing mappings and huge-page leaves are rejected rather than overwritten or silently split.
 - IDT entries 0-31 use normalized exception stubs, including CPU error-code exceptions; vectors 32-47 have PIC IRQ stubs. The legacy PIC is remapped and masked at startup. IRQ registration is available, but interrupts remain disabled until a device handler is explicitly registered and the caller enables them. APIC routing and timer delivery are not implemented.
 - ACPI RSDP/RSDT/XSDT and SDTs are checksum- and bounds-validated. MADT, FADT, and MCFG metadata can be parsed. No APIC or power-management hardware is activated.
@@ -41,7 +41,9 @@ QEMU, Limine, and `xorriso` are not installed in the initial development environ
 - Framebuffer metadata is validated before its bootloader mapping is used. RGB 16/24/32-bpp output supports pixel operations, clear, rectangles, lines, circles, rounded rectangles, and clipped images/text. Rendering uses a software path; no GPU acceleration is claimed.
 - Bitmap font rendering is implemented with a small built-in 5x7 ASCII font and a caller-supplied bitmap-font interface. BMP decoding supports uncompressed 24/32-bpp images; PNG/JPEG are identified but return unsupported. TrueType is not integrated.
 - Off-screen surfaces, a dirty-region software back buffer, alpha blending, and a generic graphics-accelerator interface prepare for composition. Refresh rate is unknown, resolution changes return unsupported, and no display driver advertises multiple monitors.
-- Storage, PS/2, USB, and block-device modules currently define interfaces only.
+- Storage and USB modules define interfaces only. The PS/2 driver polls the 8042 directly with interrupts disabled; its hardware behavior still requires QEMU/physical-machine verification.
+- Aero composition is software-only: alpha-blended surfaces, rounded borders, glossy title bars, and shadows work through the framebuffer renderer. Blur and timed animation are unsupported without a timer or accelerated compositor.
+- Network, battery, and volume tray fields are interfaces; without matching drivers, the taskbar shows unavailable status. The power menu reports unavailable because ACPI power control is not implemented.
 - Bootloader memory ranges are summarized and only Limine `USABLE` ranges feed the physical frame allocator. Unusable/reserved memory is not reclaimed or overwritten.
 - BIOS/UEFI, PCI, ACPI, framebuffer, and interrupt behavior require emulator tests and then physical-machine tests. Limine boot protocol support is not itself proof of NepOS hardware compatibility.
 - Kernel installation, protected memory regions, process isolation, and reboot coordination require future NepOS platform/service integration.

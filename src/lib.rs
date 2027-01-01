@@ -6,6 +6,7 @@ pub mod memory {
 
 pub mod acpi;
 pub mod cpu;
+pub mod desktop;
 pub mod devices;
 pub mod graphics;
 pub mod hal;

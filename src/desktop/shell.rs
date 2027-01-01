@@ -1,0 +1,759 @@
+use crate::devices::InputEvent;
+use crate::graphics::{
+    color::{Color, PixelFormat},
+    drawing::{self, Rect, TextAlign},
+    font::BasicFont,
+    surface::RasterTarget,
+    text::draw_text,
+    GraphicsError,
+};
+
+use super::{
+    icons::IconManager,
+    input,
+    start_menu::StartMenu,
+    taskbar::{NotificationArea, Taskbar, TaskbarAction},
+    theme::{Theme, Wallpaper},
+    window::{AppId, WindowId, WindowManager, TASKBAR_HEIGHT},
+    DesktopError,
+};
+
+pub struct DesktopShell<'a> {
+    windows: WindowManager<'a>,
+    theme: Theme,
+    wallpaper: Wallpaper,
+    icons: IconManager,
+    start_menu: StartMenu,
+    notifications: NotificationArea,
+    pointer_x: i32,
+    pointer_y: i32,
+    previous_buttons: u8,
+    alt_down: bool,
+    last_icon_click: Option<usize>,
+    context_open: bool,
+    context_x: i32,
+    context_y: i32,
+    shutdown_menu_open: bool,
+}
+
+impl<'a> DesktopShell<'a> {
+    pub fn new(
+        surfaces: &'a mut [u8],
+        format: PixelFormat,
+        width: usize,
+        height: usize,
+    ) -> Result<Self, DesktopError> {
+        let mut windows = WindowManager::new(surfaces, format, width, height)?;
+        windows.create_window(AppId::Welcome)?;
+        windows.create_window(AppId::SystemInfo)?;
+        Ok(Self {
+            windows,
+            theme: Theme::nepos_vienna_aero(),
+            wallpaper: Wallpaper::Vienna,
+            icons: IconManager::new(),
+            start_menu: StartMenu::new(),
+            notifications: NotificationArea::unavailable(),
+            pointer_x: (width / 2) as i32,
+            pointer_y: height.saturating_sub(TASKBAR_HEIGHT + 48) as i32,
+            previous_buttons: 0,
+            alt_down: false,
+            last_icon_click: None,
+            context_open: false,
+            context_x: 0,
+            context_y: 0,
+            shutdown_menu_open: false,
+        })
+    }
+
+    pub fn window_manager(&self) -> &WindowManager<'a> {
+        &self.windows
+    }
+
+    pub fn window_manager_mut(&mut self) -> &mut WindowManager<'a> {
+        &mut self.windows
+    }
+
+    pub fn set_notifications(&mut self, notifications: NotificationArea) {
+        self.notifications = notifications;
+    }
+
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+    }
+
+    pub fn set_wallpaper(&mut self, wallpaper: Wallpaper) {
+        self.wallpaper = wallpaper;
+    }
+
+    pub fn process_event(&mut self, event: InputEvent) -> Result<bool, DesktopError> {
+        match event {
+            InputEvent::Pointer {
+                delta_x,
+                delta_y,
+                buttons,
+            } => {
+                self.process_pointer(delta_x, delta_y, buttons)?;
+            }
+            InputEvent::Key { code, pressed } => self.process_key(code, pressed)?,
+        }
+        Ok(true)
+    }
+
+    pub fn render<T: RasterTarget>(
+        &self,
+        target: &mut T,
+        clock: &str,
+        date: &str,
+    ) -> Result<(), GraphicsError> {
+        draw_wallpaper(target, &self.theme, self.wallpaper)?;
+        self.icons
+            .render(target, &self.theme, (self.pointer_x, self.pointer_y))?;
+        self.windows.render(target, &self.theme)?;
+        Taskbar::render(
+            target,
+            &self.theme,
+            self.windows.windows(),
+            &self.notifications,
+            clock,
+            date,
+        )?;
+        self.start_menu.render(target, &self.theme)?;
+        if self.context_open {
+            self.render_context_menu(target)?;
+        }
+        if self.shutdown_menu_open {
+            self.render_shutdown_menu(target)?;
+        }
+        draw_pointer(target, self.pointer_x, self.pointer_y)
+    }
+
+    fn process_pointer(
+        &mut self,
+        delta_x: i16,
+        delta_y: i16,
+        buttons: u8,
+    ) -> Result<(), DesktopError> {
+        let old_x = self.pointer_x;
+        let old_y = self.pointer_y;
+        let screen_width = self.windows_screen_width();
+        let screen_height = self.windows_screen_height();
+        self.pointer_x = self
+            .pointer_x
+            .saturating_add(delta_x as i32)
+            .clamp(0, screen_width.saturating_sub(1) as i32);
+        self.pointer_y = self
+            .pointer_y
+            .saturating_sub(delta_y as i32)
+            .clamp(0, screen_height.saturating_sub(1) as i32);
+        let left_was_down = self.previous_buttons & 1 != 0;
+        let left_is_down = buttons & 1 != 0;
+        let right_was_down = self.previous_buttons & 2 != 0;
+        let right_is_down = buttons & 2 != 0;
+        let moved_x = self.pointer_x - old_x;
+        let moved_y = self.pointer_y - old_y;
+
+        if left_is_down && !left_was_down {
+            self.left_click()?;
+        } else if left_is_down {
+            if self.icons_dragging() {
+                self.icons.move_selected(
+                    moved_x,
+                    moved_y,
+                    screen_width,
+                    screen_height.saturating_sub(TASKBAR_HEIGHT),
+                );
+            } else {
+                self.windows.pointer_move(self.pointer_x, self.pointer_y)?;
+            }
+        }
+        if left_was_down && !left_is_down {
+            self.windows.pointer_up();
+            self.icons.release();
+        }
+        if right_is_down && !right_was_down {
+            self.right_click();
+        }
+        self.previous_buttons = buttons;
+        Ok(())
+    }
+
+    fn process_key(&mut self, code: u16, pressed: bool) -> Result<(), DesktopError> {
+        if code == input::KEY_LEFT_ALT || code == input::KEY_RIGHT_ALT {
+            self.alt_down = pressed;
+            return Ok(());
+        }
+        if !pressed {
+            return Ok(());
+        }
+        if code == input::KEY_LEFT_SUPER || code == input::KEY_RIGHT_SUPER {
+            self.start_menu.toggle();
+            self.context_open = false;
+            return Ok(());
+        }
+        if self.alt_down && code == input::KEY_TAB {
+            self.windows.cycle_focus();
+            return Ok(());
+        }
+        if self.alt_down && code == input::KEY_F4 {
+            if let Some(id) = self.windows.focused() {
+                self.windows.destroy_window(id)?;
+            }
+            return Ok(());
+        }
+        if code == input::KEY_ESCAPE {
+            self.start_menu.close();
+            self.context_open = false;
+            self.shutdown_menu_open = false;
+            return Ok(());
+        }
+        if !self.start_menu.open {
+            return Ok(());
+        }
+        match code {
+            input::KEY_BACKSPACE => self.start_menu.backspace(),
+            input::KEY_ENTER => {
+                if let Some(app) = self.start_menu.first_match() {
+                    self.launch_app(app)?;
+                    self.start_menu.close();
+                }
+            }
+            0x20..=0x7e => self.start_menu.push_character(code as u8),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn left_click(&mut self) -> Result<(), DesktopError> {
+        let (x, y) = (self.pointer_x, self.pointer_y);
+        if self.context_open {
+            if x >= self.context_x
+                && x < self.context_x + 162
+                && y >= self.context_y
+                && y < self.context_y + 110
+            {
+                if y < self.context_y + 38 {
+                    self.context_open = false;
+                } else if y < self.context_y + 74 {
+                    self.context_open = false;
+                    self.launch_app(AppId::Settings)?;
+                } else {
+                    self.wallpaper = self.wallpaper.next();
+                    self.context_open = false;
+                }
+                return Ok(());
+            }
+            self.context_open = false;
+        }
+        if self.shutdown_menu_open {
+            self.shutdown_menu_open = false;
+            return Ok(());
+        }
+        if self.start_menu.open {
+            if let Some(app) = self.start_menu.app_at(x, y, self.windows_screen_height()) {
+                self.launch_app(app)?;
+                self.start_menu.close();
+                return Ok(());
+            }
+            let menu_top = self.windows_screen_height() as i32 - 326 - TASKBAR_HEIGHT as i32;
+            if y >= menu_top + 298 {
+                if x < 166 {
+                    self.launch_app(AppId::Settings)?;
+                } else {
+                    self.shutdown_menu_open = true;
+                }
+                self.start_menu.close();
+                return Ok(());
+            }
+            self.start_menu.close();
+        }
+        if let Some(action) = Taskbar::hit_test(
+            x,
+            y,
+            self.windows_screen_width(),
+            self.windows_screen_height(),
+            self.windows.windows(),
+        ) {
+            match action {
+                TaskbarAction::Start => {
+                    self.start_menu.toggle();
+                    self.context_open = false;
+                }
+                TaskbarAction::Pinned(app) => {
+                    self.launch_app(app)?;
+                }
+                TaskbarAction::Window(id) => {
+                    if self
+                        .windows
+                        .window_info(id)
+                        .is_some_and(|window| window.focused)
+                    {
+                        self.windows.minimize(id)?;
+                    } else {
+                        self.windows.restore(id)?;
+                    }
+                }
+            }
+            return Ok(());
+        }
+        self.context_open = false;
+        if let Some(icon) = self.icons.hit_test(x, y) {
+            let double_click = self.last_icon_click == Some(icon);
+            self.icons.select(icon);
+            self.last_icon_click = Some(icon);
+            if double_click {
+                if let Some(app) = self.icons.app_at(icon) {
+                    self.launch_app(app)?;
+                }
+            }
+            return Ok(());
+        }
+        self.last_icon_click = None;
+        self.windows.pointer_down(x, y)?;
+        Ok(())
+    }
+
+    fn right_click(&mut self) {
+        self.start_menu.close();
+        self.context_open = true;
+        self.context_x = self
+            .pointer_x
+            .clamp(0, self.windows_screen_width().saturating_sub(170) as i32);
+        self.context_y = self
+            .pointer_y
+            .clamp(0, self.windows_screen_height().saturating_sub(118) as i32);
+        self.shutdown_menu_open = false;
+    }
+
+    fn launch_app(&mut self, app: AppId) -> Result<WindowId, DesktopError> {
+        self.start_menu.record_launch(app);
+        let existing = self
+            .windows
+            .windows()
+            .find(|window| window.app == app)
+            .map(|window| window.id);
+        if let Some(id) = existing {
+            self.windows.restore(id)?;
+            return Ok(id);
+        }
+        self.windows.create_window(app).map_err(DesktopError::from)
+    }
+
+    fn render_context_menu<T: RasterTarget>(&self, target: &mut T) -> Result<(), GraphicsError> {
+        let x = self.context_x;
+        let y = self.context_y;
+        drawing::draw_shadow(target, Rect::new(x, y, 162, 110), 5, self.theme.shadow)?;
+        drawing::draw_rounded_rect(
+            target,
+            Rect::new(x, y, 162, 110),
+            5,
+            Color::rgb(235, 244, 248),
+            true,
+        )?;
+        for (index, label) in ["REFRESH DESKTOP", "DISPLAY SETTINGS", "CHANGE WALLPAPER"]
+            .iter()
+            .enumerate()
+        {
+            draw_text(
+                target,
+                &BasicFont,
+                label,
+                x + 10,
+                y + 17 + index as i32 * 34,
+                self.theme.text,
+                TextAlign::Left,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn render_shutdown_menu<T: RasterTarget>(&self, target: &mut T) -> Result<(), GraphicsError> {
+        let y = target.height() as i32 - TASKBAR_HEIGHT as i32 - 48;
+        drawing::draw_rounded_rect(
+            target,
+            Rect::new(8, y, 176, 42),
+            5,
+            Color::rgb(240, 246, 249),
+            true,
+        )?;
+        draw_text(
+            target,
+            &BasicFont,
+            "POWER CONTROL N/A",
+            18,
+            y + 18,
+            self.theme.text,
+            TextAlign::Left,
+        )
+    }
+
+    fn icons_dragging(&self) -> bool {
+        self.previous_buttons & 1 != 0 && self.icons.is_dragging()
+    }
+
+    fn windows_screen_width(&self) -> usize {
+        self.windows.screen_width()
+    }
+
+    fn windows_screen_height(&self) -> usize {
+        self.windows.screen_height()
+    }
+}
+
+fn draw_wallpaper<T: RasterTarget>(
+    target: &mut T,
+    theme: &Theme,
+    wallpaper: Wallpaper,
+) -> Result<(), GraphicsError> {
+    let (desktop_top, desktop_bottom) = match wallpaper {
+        Wallpaper::Vienna => (theme.desktop_top, theme.desktop_bottom),
+        _ => wallpaper.colors(),
+    };
+    let bands = 24usize;
+    for band in 0..bands {
+        let y0 = target.height() * band / bands;
+        let y1 = target.height() * (band + 1) / bands;
+        let blend = band as u32 * 255 / bands as u32;
+        let channel = |top: u8, bottom: u8| {
+            ((top as u32 * (255 - blend) + bottom as u32 * blend) / 255) as u8
+        };
+        drawing::fill_rect(
+            target,
+            Rect::new(0, y0 as i32, target.width() as u32, (y1 - y0) as u32),
+            Color::rgb(
+                channel(desktop_top.red, desktop_bottom.red),
+                channel(desktop_top.green, desktop_bottom.green),
+                channel(desktop_top.blue, desktop_bottom.blue),
+            ),
+        )?;
+    }
+    let width = target.width() as i32;
+    let height = target.height().saturating_sub(TASKBAR_HEIGHT) as i32;
+    drawing::draw_line(
+        target,
+        width / 3,
+        0,
+        width / 2,
+        height,
+        Color::rgba(theme.accent.red, theme.accent.green, theme.accent.blue, 70),
+    )?;
+    drawing::draw_line(
+        target,
+        width / 3 + 4,
+        0,
+        width / 2 + 28,
+        height,
+        Color::rgba(214, 249, 246, 42),
+    )
+}
+
+fn draw_pointer<T: RasterTarget>(target: &mut T, x: i32, y: i32) -> Result<(), GraphicsError> {
+    let black = Color::rgb(18, 30, 39);
+    let white = Color::WHITE;
+    drawing::draw_line(target, x, y, x + 1, y + 15, black)?;
+    drawing::draw_line(target, x + 1, y + 15, x + 5, y + 11, black)?;
+    drawing::draw_line(target, x + 5, y + 11, x + 9, y + 19, black)?;
+    drawing::draw_line(target, x + 7, y + 9, x + 12, y + 7, black)?;
+    drawing::draw_line(target, x, y, x + 1, y + 13, white)?;
+    drawing::draw_line(target, x + 1, y + 13, x + 4, y + 10, white)?;
+    drawing::draw_line(target, x + 4, y + 10, x + 8, y + 17, white)?;
+    drawing::draw_line(target, x + 7, y + 8, x + 10, y + 7, white)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::window::{MAX_WINDOWS, SURFACE_HEIGHT, SURFACE_WIDTH};
+    use crate::graphics::surface::{RasterTarget, Surface};
+
+    const W: usize = 800;
+    const H: usize = 600;
+
+    fn shell<'a>(backing: &'a mut [u8]) -> DesktopShell<'a> {
+        DesktopShell::new(
+            backing,
+            PixelFormat::new(32, 8, 16, 8, 8, 8, 0).unwrap(),
+            W,
+            H,
+        )
+        .unwrap()
+    }
+
+    fn desktop_backing() -> Vec<u8> {
+        vec![0; MAX_WINDOWS * SURFACE_WIDTH * SURFACE_HEIGHT * 4]
+    }
+
+    #[test]
+    fn launcher_keyboard_search_and_shortcuts_focus_windows() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        let first = desktop.window_manager().focused().unwrap();
+        desktop
+            .process_event(InputEvent::Key {
+                code: input::KEY_LEFT_SUPER,
+                pressed: true,
+            })
+            .unwrap();
+        desktop
+            .process_event(InputEvent::Key {
+                code: b'S' as u16,
+                pressed: true,
+            })
+            .unwrap();
+        assert_eq!(desktop.start_menu.query(), "S");
+        desktop
+            .process_event(InputEvent::Key {
+                code: input::KEY_ESCAPE,
+                pressed: true,
+            })
+            .unwrap();
+        desktop
+            .process_event(InputEvent::Key {
+                code: input::KEY_LEFT_ALT,
+                pressed: true,
+            })
+            .unwrap();
+        desktop
+            .process_event(InputEvent::Key {
+                code: input::KEY_TAB,
+                pressed: true,
+            })
+            .unwrap();
+        assert_ne!(desktop.window_manager().focused(), Some(first));
+    }
+
+    #[test]
+    fn mouse_taskbar_restores_and_desktop_icons_open_apps() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        let width = W;
+        let height = H;
+        desktop.pointer_x = 20;
+        desktop.pointer_y = height as i32 - 15;
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 1,
+            })
+            .unwrap();
+        assert!(desktop.start_menu.open);
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 0,
+            })
+            .unwrap();
+        desktop.pointer_x = 35;
+        desktop.pointer_y = 150;
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 1,
+            })
+            .unwrap();
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 0,
+            })
+            .unwrap();
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 1,
+            })
+            .unwrap();
+        assert_eq!(desktop.window_manager().windows().count(), 3);
+
+        let mut pixels = vec![0; width * height * 4];
+        let mut target = Surface::new(
+            &mut pixels,
+            width,
+            height,
+            width * 4,
+            PixelFormat::new(32, 8, 16, 8, 8, 8, 0).unwrap(),
+        )
+        .unwrap();
+        desktop.render(&mut target, "12:00", "01-01-2027").unwrap();
+        assert_eq!(
+            target.read_pixel(0, 0).unwrap(),
+            Wallpaper::Vienna.colors().0
+        );
+    }
+
+    #[test]
+    fn taskbar_click_minimizes_and_restores_the_running_window() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        let id = desktop.window_manager().focused().unwrap();
+        desktop.pointer_x = 350;
+        desktop.pointer_y = H as i32 - 15;
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 1,
+            })
+            .unwrap();
+        assert_eq!(
+            desktop.window_manager().window_info(id).unwrap().state,
+            super::super::window::WindowState::Minimized
+        );
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 0,
+            })
+            .unwrap();
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 1,
+            })
+            .unwrap();
+        assert_eq!(
+            desktop.window_manager().window_info(id).unwrap().state,
+            super::super::window::WindowState::Normal
+        );
+    }
+
+    #[test]
+    fn wallpaper_can_be_changed_without_recreating_the_shell() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        desktop.set_wallpaper(Wallpaper::Aurora);
+        assert_eq!(desktop.wallpaper, Wallpaper::Aurora);
+    }
+
+    #[test]
+    fn pinned_taskbar_application_launches_a_window() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        desktop.pointer_x = 130;
+        desktop.pointer_y = H as i32 - 15;
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 1,
+            })
+            .unwrap();
+        assert!(desktop
+            .window_manager()
+            .windows()
+            .any(|window| window.app == AppId::Files));
+    }
+
+    #[test]
+    fn desktop_context_menu_switches_the_wallpaper() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        desktop.pointer_x = 400;
+        desktop.pointer_y = 200;
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 2,
+            })
+            .unwrap();
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 20,
+                delta_y: -84,
+                buttons: 3,
+            })
+            .unwrap();
+        assert_eq!(desktop.wallpaper, Wallpaper::Tidal);
+        assert!(!desktop.context_open);
+    }
+
+    #[test]
+    fn mouse_drag_and_resize_change_the_focused_window_geometry() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        let id = desktop.window_manager().focused().unwrap();
+        let original = desktop.window_manager().window_info(id).unwrap();
+        desktop.pointer_x = original.x + 100;
+        desktop.pointer_y = original.y + 12;
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 1,
+            })
+            .unwrap();
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 20,
+                delta_y: -15,
+                buttons: 1,
+            })
+            .unwrap();
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 0,
+            })
+            .unwrap();
+        let moved = desktop.window_manager().window_info(id).unwrap();
+        assert_eq!((moved.x, moved.y), (original.x + 20, original.y + 15));
+
+        desktop.pointer_x = moved.x + moved.width as i32 - 4;
+        desktop.pointer_y = moved.y + moved.height as i32 - 4;
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 1,
+            })
+            .unwrap();
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 20,
+                delta_y: -10,
+                buttons: 1,
+            })
+            .unwrap();
+        desktop
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 0,
+            })
+            .unwrap();
+        let resized = desktop.window_manager().window_info(id).unwrap();
+        assert_eq!(
+            (resized.width, resized.height),
+            (moved.width + 20, moved.height + 10)
+        );
+    }
+
+    #[test]
+    fn launcher_and_desktop_context_menu_render_without_unsupported_glyphs() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        desktop.start_menu.open = true;
+        desktop.start_menu.record_launch(AppId::Settings);
+        desktop.context_open = true;
+        desktop.context_x = 500;
+        desktop.context_y = 200;
+        let mut pixels = vec![0; W * H * 4];
+        let mut target = Surface::new(
+            &mut pixels,
+            W,
+            H,
+            W * 4,
+            PixelFormat::new(32, 8, 16, 8, 8, 8, 0).unwrap(),
+        )
+        .unwrap();
+        desktop.render(&mut target, "12:00", "01-01-27").unwrap();
+    }
+}
