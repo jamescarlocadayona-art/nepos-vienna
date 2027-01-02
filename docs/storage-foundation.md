@@ -37,8 +37,9 @@ a harmless read, so this validates the driver's timeout/recovery branch but
 does not simulate a naturally hung device. Physical devices, failed reset,
 device-not-ready recovery, actual ATA command errors, and flush failures have
 not been fault-tested. AHCI remains polling-only with a single outstanding
-command slot. NVMe and USB Mass Storage are identified but have no working
-data paths.
+command slot. NVMe has a QEMU-tested polling data path for one namespace; see
+the detailed limitations in `real-storage-drivers.md`. USB Mass Storage
+support is described below.
 
 Phase 24 work adds bounded per-request DMA/descriptor slots and request
 completion tracking, with reset clearing for queue indices and active slots.
@@ -48,10 +49,20 @@ records are still processed in the request path, and polling remains the
 fallback. MSI-X was verified under QEMU; MSI and INTx are implemented but not
 separately verified in this checkout.
 
+The xHCI driver supports one directly connected USB Mass Storage BOT device
+per controller. BIOS and OVMF UEFI QEMU runs verified SCSI WRITE(10),
+SYNCHRONIZE CACHE(10), READ(10), and data persistence across separate QEMU runs
+on a disposable image. A separate normal-boot smoke test reached the desktop
+with USB storage attached. A BIOS QEMU/QMP hot-unplug test confirmed later
+block I/O is rejected. This does not establish physical-device compatibility
+or hot-plug re-enumeration.
+
 VirtIO devices are registered with the bounded block-device registry. The
 registry validates block alignment and capacity, enforces read-only
-registrations, exposes flush, and tracks device removal. The normal live boot
-does not mount or modify a volume automatically.
+registrations, exposes flush, and tracks device removal. During normal boot,
+the kernel mounts a validated FAT32 volume labelled `NEPOS SYS  ` at `/`
+before managed services start. If no suitable volume exists or the mount
+fails, the initramfs remains available as the live-boot recovery environment.
 
 Partition parsing supports primary MBR entries and primary GPT entry tables.
 Bounded parsing checks partition extents against reported device capacity;
@@ -69,6 +80,8 @@ hardware testing and does not cover every planned injected failure case.
 
 Automated destructive tests use generated virtual images only. No test
 formats, repartitions, or writes to physical disks. NTFS, exFAT, SMART,
-temperature, device health reporting, automatic persistent-system-volume
-mounting, and filesystem recovery are unavailable. AHCI support remains
-partial and must not be treated as production-ready.
+temperature, device health reporting, and filesystem recovery are unavailable.
+Desktop file operations are not yet routed through the mounted root VFS. AHCI and USB support remain
+limited and must not be treated as production-ready. USB hubs, HID, interrupt-
+driven transfers, hot-plug re-enumeration, BOT reset recovery, multi-LUN devices,
+READ CAPACITY(16), and IOMMU/non-coherent DMA support are unavailable.

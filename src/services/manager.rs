@@ -59,9 +59,11 @@ impl RestartPolicy {
 pub struct ServiceDescriptor {
     pub id: ServiceId,
     pub name: &'static str,
+    pub description: &'static str,
     pub startup: StartupMode,
     pub dependencies: &'static [ServiceId],
     pub restart: RestartPolicy,
+    pub critical: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -94,6 +96,7 @@ pub enum ServiceError {
     StartFailed,
     StopFailed,
     HealthCheckFailed,
+    CriticalServiceProtected,
 }
 
 impl From<SecurityError> for ServiceError {
@@ -120,11 +123,14 @@ pub trait ManagedService: Sync {
 pub struct ServiceStatus {
     pub id: ServiceId,
     pub name: &'static str,
+    pub description: &'static str,
     pub startup: StartupMode,
+    pub dependencies: &'static [ServiceId],
     pub state: ServiceState,
     pub failures: u8,
     pub retry_at_ms: Option<u64>,
     pub last_error: Option<ServiceError>,
+    pub critical: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -157,11 +163,14 @@ impl Entry {
         ServiceStatus {
             id: descriptor.id,
             name: descriptor.name,
+            description: descriptor.description,
             startup: self.startup,
+            dependencies: descriptor.dependencies,
             state: self.state,
             failures: self.failures,
             retry_at_ms: self.retry_at_ms,
             last_error: self.last_error,
+            critical: descriptor.critical,
         }
     }
 }
@@ -257,11 +266,22 @@ impl<const LIMIT: usize> ServiceManager<LIMIT> {
         startup: StartupMode,
     ) -> Result<(), ServiceError> {
         accounts.authorize(principal, Capability::ManageServices)?;
+        self.set_startup_mode(id, startup)
+    }
+
+    pub fn set_startup_mode(
+        &mut self,
+        id: ServiceId,
+        startup: StartupMode,
+    ) -> Result<(), ServiceError> {
         let index = self.find_index(id).ok_or(ServiceError::ServiceNotFound)?;
-        self.entries[index]
+        let entry = self.entries[index]
             .as_mut()
-            .ok_or(ServiceError::ServiceNotFound)?
-            .startup = startup;
+            .ok_or(ServiceError::ServiceNotFound)?;
+        if entry.service.descriptor().critical && startup != StartupMode::Automatic {
+            return Err(ServiceError::CriticalServiceProtected);
+        }
+        entry.startup = startup;
         Ok(())
     }
 
@@ -273,6 +293,9 @@ impl<const LIMIT: usize> ServiceManager<LIMIT> {
     ) -> Result<(), ServiceError> {
         accounts.authorize(principal, Capability::ManageServices)?;
         let index = self.find_index(id).ok_or(ServiceError::ServiceNotFound)?;
+        if self.entries[index].is_some_and(|entry| entry.service.descriptor().critical) {
+            return Err(ServiceError::CriticalServiceProtected);
+        }
         if self.has_running_dependents(id) {
             return Err(ServiceError::DependencyFailed);
         }
@@ -325,8 +348,14 @@ impl<const LIMIT: usize> ServiceManager<LIMIT> {
                 .status(id)
                 .is_some_and(|status| status.state != ServiceState::Running)
             {
-                self.start_inner(id, now_ms, 0)?;
-                started += 1;
+                match self.start_inner(id, now_ms, 0) {
+                    Ok(()) => started += 1,
+                    Err(error) => {
+                        if self.status(id).is_some_and(|status| status.critical) {
+                            return Err(error);
+                        }
+                    }
+                }
             }
         }
         Ok(started)
@@ -335,6 +364,9 @@ impl<const LIMIT: usize> ServiceManager<LIMIT> {
     pub fn stop(&mut self, id: ServiceId) -> Result<(), ServiceError> {
         let index = self.find_index(id).ok_or(ServiceError::ServiceNotFound)?;
         let entry = self.entries[index].ok_or(ServiceError::ServiceNotFound)?;
+        if entry.service.descriptor().critical {
+            return Err(ServiceError::CriticalServiceProtected);
+        }
         if entry.state != ServiceState::Running {
             return Err(ServiceError::InvalidState);
         }
@@ -371,6 +403,9 @@ impl<const LIMIT: usize> ServiceManager<LIMIT> {
     pub fn restart(&mut self, id: ServiceId, now_ms: u64) -> Result<(), ServiceError> {
         self.check_time(now_ms)?;
         let index = self.find_index(id).ok_or(ServiceError::ServiceNotFound)?;
+        if self.entries[index].is_some_and(|entry| entry.service.descriptor().critical) {
+            return Err(ServiceError::CriticalServiceProtected);
+        }
         if self.has_running_dependents(id) {
             return Err(ServiceError::DependencyFailed);
         }
@@ -702,6 +737,7 @@ mod tests {
     const CYCLE_A_ID: ServiceId = ServiceId(3);
     const CYCLE_B_ID: ServiceId = ServiceId(4);
     const RECOVERY_ID: ServiceId = ServiceId(5);
+    const CRITICAL_ID: ServiceId = ServiceId(6);
     const NO_DEPS: &[ServiceId] = &[];
     const APP_DEPS: &[ServiceId] = &[BASE_ID];
     const CYCLE_A_DEPS: &[ServiceId] = &[CYCLE_B_ID];
@@ -710,13 +746,16 @@ mod tests {
     static BASE_DESCRIPTOR: ServiceDescriptor = ServiceDescriptor {
         id: BASE_ID,
         name: "base",
+        description: "base test service",
         startup: StartupMode::Automatic,
         dependencies: NO_DEPS,
         restart: RestartPolicy::NEVER,
+        critical: false,
     };
     static APP_DESCRIPTOR: ServiceDescriptor = ServiceDescriptor {
         id: APP_ID,
         name: "app",
+        description: "application test service",
         startup: StartupMode::Manual,
         dependencies: APP_DEPS,
         restart: RestartPolicy {
@@ -724,24 +763,30 @@ mod tests {
             initial_delay_ms: 10,
             max_delay_ms: 40,
         },
+        critical: false,
     };
     static CYCLE_A_DESCRIPTOR: ServiceDescriptor = ServiceDescriptor {
         id: CYCLE_A_ID,
         name: "cycle-a",
+        description: "cycle a test service",
         startup: StartupMode::Manual,
         dependencies: CYCLE_A_DEPS,
         restart: RestartPolicy::NEVER,
+        critical: false,
     };
     static CYCLE_B_DESCRIPTOR: ServiceDescriptor = ServiceDescriptor {
         id: CYCLE_B_ID,
         name: "cycle-b",
+        description: "cycle b test service",
         startup: StartupMode::Manual,
         dependencies: CYCLE_B_DEPS,
         restart: RestartPolicy::NEVER,
+        critical: false,
     };
     static RECOVERY_DESCRIPTOR: ServiceDescriptor = ServiceDescriptor {
         id: RECOVERY_ID,
         name: "recovery",
+        description: "recovery test service",
         startup: StartupMode::Manual,
         dependencies: NO_DEPS,
         restart: RestartPolicy {
@@ -749,6 +794,16 @@ mod tests {
             initial_delay_ms: 10,
             max_delay_ms: 40,
         },
+        critical: false,
+    };
+    static CRITICAL_DESCRIPTOR: ServiceDescriptor = ServiceDescriptor {
+        id: CRITICAL_ID,
+        name: "critical",
+        description: "critical test service",
+        startup: StartupMode::Automatic,
+        dependencies: NO_DEPS,
+        restart: RestartPolicy::NEVER,
+        critical: true,
     };
 
     struct TestService {
@@ -804,6 +859,7 @@ mod tests {
     static CYCLE_A: TestService = TestService::new(&CYCLE_A_DESCRIPTOR);
     static CYCLE_B: TestService = TestService::new(&CYCLE_B_DESCRIPTOR);
     static RECOVERY: TestService = TestService::new(&RECOVERY_DESCRIPTOR);
+    static CRITICAL: TestService = TestService::new(&CRITICAL_DESCRIPTOR);
 
     #[test]
     fn starts_dependencies_first_and_stops_them_after_dependents() {
@@ -898,6 +954,20 @@ mod tests {
         assert_eq!(
             manager.status(APP_ID).unwrap().state,
             ServiceState::Registered
+        );
+    }
+
+    #[test]
+    fn critical_service_startup_mode_cannot_be_changed_to_manual() {
+        let mut manager = ServiceManager::<1>::new();
+        manager.register(&CRITICAL).unwrap();
+        assert_eq!(
+            manager.set_startup_mode(CRITICAL_ID, StartupMode::Manual),
+            Err(ServiceError::CriticalServiceProtected)
+        );
+        assert_eq!(
+            manager.status(CRITICAL_ID).unwrap().startup,
+            StartupMode::Automatic
         );
     }
 }

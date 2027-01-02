@@ -58,16 +58,26 @@ impl PartitionTable {
             if kind == 0x05 || kind == 0x0f || kind == 0x85 {
                 return Err(PartitionError::UnsupportedTable);
             }
-            if count == 0 {
+            if count == 0 || start == 0 || !matches!(status, 0x00 | 0x80) {
                 return Err(PartitionError::InvalidEntry);
             }
-            entries[index] = Some(MbrPartition {
+            let partition = MbrPartition {
                 index: index as u8,
                 kind: PartitionKind::Mbr(kind),
                 start_lba: start,
                 lba_count: count,
                 bootable: status == 0x80,
-            });
+            };
+            let end = start.checked_add(count).ok_or(PartitionError::OutOfRange)?;
+            if entries.iter().flatten().any(|existing: &MbrPartition| {
+                existing
+                    .start_lba
+                    .checked_add(existing.lba_count)
+                    .is_none_or(|existing_end| start < existing_end && existing.start_lba < end)
+            }) {
+                return Err(PartitionError::InvalidEntry);
+            }
+            entries[index] = Some(partition);
         }
         Ok(Self::Mbr(entries))
     }
@@ -106,7 +116,21 @@ impl PartitionTable {
         {
             return Err(PartitionError::InvalidSignature);
         }
-        if !(0..4).any(|index| protective_mbr[446 + index * 16 + 4] == 0xee) {
+        let mut protective_entries = 0usize;
+        for index in 0..4 {
+            let entry = &protective_mbr[446 + index * 16..446 + (index + 1) * 16];
+            if entry[4] == 0 {
+                continue;
+            }
+            if entry[4] != 0xee
+                || read_u32(entry, 8) != Some(1)
+                || read_u32(entry, 12).is_none_or(|count| count == 0)
+            {
+                return Err(PartitionError::UnsupportedTable);
+            }
+            protective_entries += 1;
+        }
+        if protective_entries != 1 {
             return Err(PartitionError::UnsupportedTable);
         }
         if gpt_header.len() < 92 || &gpt_header[0..8] != b"EFI PART" {
@@ -118,6 +142,9 @@ impl PartitionTable {
         }
         let header_size = read_u32(gpt_header, 12).ok_or(PartitionError::CorruptHeader)? as usize;
         if !(92..=gpt_header.len()).contains(&header_size) {
+            return Err(PartitionError::CorruptHeader);
+        }
+        if read_u32(gpt_header, 20) != Some(0) || gpt_header[56..72].iter().all(|byte| *byte == 0) {
             return Err(PartitionError::CorruptHeader);
         }
         let header_crc = read_u32(gpt_header, 16).ok_or(PartitionError::CorruptHeader)?;
@@ -159,7 +186,7 @@ impl PartitionTable {
         if crc32(&entry_table[..table_bytes]) != table_crc {
             return Err(PartitionError::CorruptHeader);
         }
-        let mut partitions = [None; 128];
+        let mut partitions: [Option<MbrPartition>; 128] = [None; 128];
         let mut count = 0usize;
         for index in 0..entry_count {
             let offset = index * entry_size;
@@ -169,6 +196,10 @@ impl PartitionTable {
             }
             let mut type_guid = [0u8; 16];
             type_guid.copy_from_slice(&entry[..16]);
+            let unique_guid = &entry[16..32];
+            if unique_guid.iter().all(|byte| *byte == 0) {
+                return Err(PartitionError::InvalidEntry);
+            }
             let start = read_u64(entry, 32).ok_or(PartitionError::InvalidEntry)?;
             let end = read_u64(entry, 40).ok_or(PartitionError::InvalidEntry)?;
             if start < first_usable || end > last_usable || start > end {
@@ -178,6 +209,20 @@ impl PartitionTable {
                 .checked_sub(start)
                 .and_then(|length| length.checked_add(1))
                 .ok_or(PartitionError::OutOfRange)?;
+            if partitions[..count].iter().flatten().any(|existing| {
+                let overlaps = existing
+                    .start_lba
+                    .checked_add(existing.lba_count)
+                    .and_then(|exclusive_end| exclusive_end.checked_sub(1))
+                    .is_none_or(|existing_end| start <= existing_end && existing.start_lba <= end);
+                overlaps || {
+                    let prior_index = existing.index as usize;
+                    let prior_offset = prior_index * entry_size + 16;
+                    entry_table[prior_offset..prior_offset + 16] == unique_guid[..]
+                }
+            }) {
+                return Err(PartitionError::InvalidEntry);
+            }
             partitions[count] = Some(MbrPartition {
                 index: index as u8,
                 kind: PartitionKind::Gpt(type_guid),
@@ -280,15 +325,40 @@ mod tests {
     }
 
     #[test]
+    fn mbr_parser_rejects_overlapping_entries_and_invalid_status_bytes() {
+        let mut sector = [0u8; 512];
+        sector[510..512].copy_from_slice(&[0x55, 0xaa]);
+        sector[450] = 0x0b;
+        sector[454..458].copy_from_slice(&100u32.to_le_bytes());
+        sector[458..462].copy_from_slice(&100u32.to_le_bytes());
+        sector[466] = 0x0c;
+        sector[470..474].copy_from_slice(&150u32.to_le_bytes());
+        sector[474..478].copy_from_slice(&100u32.to_le_bytes());
+        assert_eq!(
+            PartitionTable::parse_mbr(&sector),
+            Err(PartitionError::InvalidEntry)
+        );
+        sector[470..474].copy_from_slice(&300u32.to_le_bytes());
+        sector[446] = 0x7f;
+        assert_eq!(
+            PartitionTable::parse_mbr(&sector),
+            Err(PartitionError::InvalidEntry)
+        );
+    }
+
+    #[test]
     fn parses_gpt_entries_and_validates_usable_range() {
         let mbr = [0u8; 512];
         let mut mbr = mbr;
         mbr[510..512].copy_from_slice(&[0x55, 0xaa]);
         mbr[450] = 0xee;
+        mbr[454..458].copy_from_slice(&1u32.to_le_bytes());
+        mbr[458..462].copy_from_slice(&8191u32.to_le_bytes());
         let mut header = [0u8; 92];
         header[..8].copy_from_slice(b"EFI PART");
         header[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
         header[12..16].copy_from_slice(&92u32.to_le_bytes());
+        header[56..72].copy_from_slice(&[0x22; 16]);
         header[24..32].copy_from_slice(&1u64.to_le_bytes());
         header[32..40].copy_from_slice(&8191u64.to_le_bytes());
         header[40..48].copy_from_slice(&34u64.to_le_bytes());
@@ -298,6 +368,7 @@ mod tests {
         header[84..88].copy_from_slice(&128u32.to_le_bytes());
         let mut entries = [0u8; 128];
         entries[..16].copy_from_slice(&[0x11; 16]);
+        entries[16..32].copy_from_slice(&[0x33; 16]);
         entries[32..40].copy_from_slice(&34u64.to_le_bytes());
         entries[40..48].copy_from_slice(&100u64.to_le_bytes());
         header[88..92].copy_from_slice(&crc32(&entries).to_le_bytes());
@@ -315,10 +386,13 @@ mod tests {
         let mut mbr = [0u8; 512];
         mbr[510..512].copy_from_slice(&[0x55, 0xaa]);
         mbr[450] = 0xee;
+        mbr[454..458].copy_from_slice(&1u32.to_le_bytes());
+        mbr[458..462].copy_from_slice(&4095u32.to_le_bytes());
         let mut header = [0u8; 92];
         header[..8].copy_from_slice(b"EFI PART");
         header[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
         header[12..16].copy_from_slice(&92u32.to_le_bytes());
+        header[56..72].copy_from_slice(&[0x22; 16]);
         header[24..32].copy_from_slice(&1u64.to_le_bytes());
         header[32..40].copy_from_slice(&4095u64.to_le_bytes());
         header[40..48].copy_from_slice(&34u64.to_le_bytes());
@@ -328,6 +402,7 @@ mod tests {
         header[84..88].copy_from_slice(&128u32.to_le_bytes());
         let mut entries = [0u8; 128];
         entries[..16].copy_from_slice(&[0x11; 16]);
+        entries[16..32].copy_from_slice(&[0x33; 16]);
         entries[32..40].copy_from_slice(&34u64.to_le_bytes());
         entries[40..48].copy_from_slice(&100u64.to_le_bytes());
         header[88..92].copy_from_slice(&crc32(&entries).to_le_bytes());

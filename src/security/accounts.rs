@@ -8,6 +8,8 @@ pub const MAX_ACCOUNTS: usize = 16;
 const USERNAME_MAX_BYTES: usize = 32;
 const DISPLAY_NAME_MAX_BYTES: usize = 48;
 const MAX_FAILED_ATTEMPTS: u8 = 10;
+const PERSISTENT_MAGIC: &[u8; 4] = b"NPAC";
+const PERSISTENT_VERSION: u16 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SecurityError {
@@ -28,12 +30,23 @@ pub enum SecurityError {
     EntropyUnavailable,
     WorkspaceTooSmall,
     CredentialEngineFailure,
+    InvalidPersistentData,
+    PersistentCapacityExceeded,
+    StorageUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AccountId(pub(super) u64);
 
 impl AccountId {
+    pub const fn from_nonzero(value: u64) -> Option<Self> {
+        if value == 0 {
+            None
+        } else {
+            Some(Self(value))
+        }
+    }
+
     #[cfg(test)]
     pub(crate) const fn new(value: u64) -> Option<Self> {
         if value == 0 {
@@ -215,7 +228,7 @@ impl AccountRecord {
     }
 }
 
-/// Bounded volatile account registry. It does not persist accounts across reboot.
+/// Bounded account registry. Credential snapshots contain verifiers, never plaintext passwords.
 pub struct AccountStore {
     accounts: [Option<AccountRecord>; MAX_ACCOUNTS],
     next_id: u64,
@@ -248,6 +261,100 @@ impl AccountStore {
 
     pub fn accounts(&self) -> impl Iterator<Item = AccountSummary> + '_ {
         self.accounts.iter().flatten().map(AccountRecord::summary)
+    }
+
+    pub fn encode_persistent(&self, output: &mut [u8]) -> Result<usize, SecurityError> {
+        let mut writer = AccountWriter::new(output);
+        writer.bytes(PERSISTENT_MAGIC)?;
+        writer.u16(PERSISTENT_VERSION)?;
+        writer.u8(u8::try_from(self.len()).map_err(|_| SecurityError::PersistentCapacityExceeded)?)?;
+        for record in self.accounts.iter().flatten() {
+            let (salt, digest) = record.verifier.persistent_parts();
+            writer.u64(record.id.get())?;
+            writer.u8(account_role_tag(record.role))?;
+            writer.u8(account_state_tag(record.state))?;
+            writer.u32(record.permissions.bits())?;
+            writer.u64(record.credential_epoch)?;
+            writer.text(&record.username[..record.username_len as usize])?;
+            writer.text(&record.display_name[..record.display_name_len as usize])?;
+            writer.bytes(salt)?;
+            writer.bytes(digest)?;
+        }
+        Ok(writer.len())
+    }
+
+    pub fn decode_persistent(bytes: &[u8]) -> Result<Self, SecurityError> {
+        let mut reader = AccountReader::new(bytes);
+        if reader.bytes(4)? != PERSISTENT_MAGIC || reader.u16()? != PERSISTENT_VERSION {
+            return Err(SecurityError::InvalidPersistentData);
+        }
+        let count = reader.u8()? as usize;
+        if count > MAX_ACCOUNTS {
+            return Err(SecurityError::InvalidPersistentData);
+        }
+        let mut store = Self::new();
+        for _ in 0..count {
+            let id = AccountId::from_nonzero(reader.u64()?)
+                .ok_or(SecurityError::InvalidPersistentData)?;
+            let role = account_role_from_tag(reader.u8()?)?;
+            let state = account_state_from_tag(reader.u8()?)?;
+            let permission_bits = reader.u32()?;
+            let permissions = PermissionSet::from_bits(permission_bits);
+            if permissions.bits() != permission_bits {
+                return Err(SecurityError::InvalidPersistentData);
+            }
+            let credential_epoch = reader.u64()?;
+            if credential_epoch == 0 {
+                return Err(SecurityError::InvalidPersistentData);
+            }
+            let username = reader.text()?;
+            let display_name = reader.text()?;
+            let (username, username_len) =
+                normalize_username(username).map_err(|_| SecurityError::InvalidPersistentData)?;
+            let (display_name, display_name_len) = normalize_display_name(display_name)
+                .map_err(|_| SecurityError::InvalidPersistentData)?;
+            let salt = reader
+                .bytes(16)?
+                .try_into()
+                .map_err(|_| SecurityError::InvalidPersistentData)?;
+            let digest = reader
+                .bytes(32)?
+                .try_into()
+                .map_err(|_| SecurityError::InvalidPersistentData)?;
+            if store.accounts.iter().flatten().any(|existing| {
+                existing.id == id
+                    || (existing.username_len as usize == username_len
+                        && existing.username[..username_len] == username[..username_len])
+            }) {
+                return Err(SecurityError::InvalidPersistentData);
+            }
+            let index = store
+                .accounts
+                .iter()
+                .position(Option::is_none)
+                .ok_or(SecurityError::InvalidPersistentData)?;
+            store.accounts[index] = Some(AccountRecord {
+                id,
+                role,
+                state,
+                permissions,
+                credential_epoch,
+                username,
+                username_len: username_len as u8,
+                display_name,
+                display_name_len: display_name_len as u8,
+                verifier: CredentialVerifier::from_persistent_parts(salt, digest),
+                failed_attempts: 0,
+                locked_until_ms: 0,
+            });
+            store.next_id = store
+                .next_id
+                .max(id.get().checked_add(1).ok_or(SecurityError::InvalidPersistentData)?);
+        }
+        if !reader.is_empty() {
+            return Err(SecurityError::InvalidPersistentData);
+        }
+        Ok(store)
     }
 
     pub fn account(&self, id: AccountId) -> Option<AccountSummary> {
@@ -682,6 +789,145 @@ impl Default for AccountStore {
     }
 }
 
+fn account_role_tag(role: AccountRole) -> u8 {
+    match role {
+        AccountRole::Administrator => 0,
+        AccountRole::StandardUser => 1,
+        AccountRole::Guest => 2,
+    }
+}
+
+fn account_role_from_tag(value: u8) -> Result<AccountRole, SecurityError> {
+    match value {
+        0 => Ok(AccountRole::Administrator),
+        1 => Ok(AccountRole::StandardUser),
+        2 => Ok(AccountRole::Guest),
+        _ => Err(SecurityError::InvalidPersistentData),
+    }
+}
+
+fn account_state_tag(state: AccountState) -> u8 {
+    match state {
+        AccountState::Active => 0,
+        AccountState::Disabled => 1,
+    }
+}
+
+fn account_state_from_tag(value: u8) -> Result<AccountState, SecurityError> {
+    match value {
+        0 => Ok(AccountState::Active),
+        1 => Ok(AccountState::Disabled),
+        _ => Err(SecurityError::InvalidPersistentData),
+    }
+}
+
+struct AccountWriter<'a> {
+    output: &'a mut [u8],
+    offset: usize,
+}
+
+impl<'a> AccountWriter<'a> {
+    fn new(output: &'a mut [u8]) -> Self {
+        Self { output, offset: 0 }
+    }
+
+    fn bytes(&mut self, value: &[u8]) -> Result<(), SecurityError> {
+        let end = self
+            .offset
+            .checked_add(value.len())
+            .filter(|end| *end <= self.output.len())
+            .ok_or(SecurityError::PersistentCapacityExceeded)?;
+        self.output[self.offset..end].copy_from_slice(value);
+        self.offset = end;
+        Ok(())
+    }
+
+    fn u8(&mut self, value: u8) -> Result<(), SecurityError> {
+        self.bytes(&[value])
+    }
+
+    fn u16(&mut self, value: u16) -> Result<(), SecurityError> {
+        self.bytes(&value.to_le_bytes())
+    }
+
+    fn u32(&mut self, value: u32) -> Result<(), SecurityError> {
+        self.bytes(&value.to_le_bytes())
+    }
+
+    fn u64(&mut self, value: u64) -> Result<(), SecurityError> {
+        self.bytes(&value.to_le_bytes())
+    }
+
+    fn text(&mut self, value: &[u8]) -> Result<(), SecurityError> {
+        self.u8(u8::try_from(value.len()).map_err(|_| SecurityError::PersistentCapacityExceeded)?)?;
+        self.bytes(value)
+    }
+
+    fn len(&self) -> usize {
+        self.offset
+    }
+}
+
+struct AccountReader<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> AccountReader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, offset: 0 }
+    }
+
+    fn bytes(&mut self, length: usize) -> Result<&'a [u8], SecurityError> {
+        let end = self
+            .offset
+            .checked_add(length)
+            .filter(|end| *end <= self.bytes.len())
+            .ok_or(SecurityError::InvalidPersistentData)?;
+        let result = &self.bytes[self.offset..end];
+        self.offset = end;
+        Ok(result)
+    }
+
+    fn u8(&mut self) -> Result<u8, SecurityError> {
+        Ok(self.bytes(1)?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16, SecurityError> {
+        Ok(u16::from_le_bytes(
+            self.bytes(2)?
+                .try_into()
+                .map_err(|_| SecurityError::InvalidPersistentData)?,
+        ))
+    }
+
+    fn u32(&mut self) -> Result<u32, SecurityError> {
+        Ok(u32::from_le_bytes(
+            self.bytes(4)?
+                .try_into()
+                .map_err(|_| SecurityError::InvalidPersistentData)?,
+        ))
+    }
+
+    fn u64(&mut self) -> Result<u64, SecurityError> {
+        Ok(u64::from_le_bytes(
+            self.bytes(8)?
+                .try_into()
+                .map_err(|_| SecurityError::InvalidPersistentData)?,
+        ))
+    }
+
+    fn text(&mut self) -> Result<&'a str, SecurityError> {
+        let length = self.u8()? as usize;
+        core::str::from_utf8(self.bytes(length)?)
+            .map_err(|_| SecurityError::InvalidPersistentData)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.offset == self.bytes.len()
+    }
+}
+
 fn normalize_username(username: &str) -> Result<([u8; USERNAME_MAX_BYTES], usize), SecurityError> {
     let bytes = username.as_bytes();
     if bytes.is_empty() || bytes.len() > USERNAME_MAX_BYTES {
@@ -758,9 +1004,11 @@ mod tests {
     static TEST_SERVICE_DESCRIPTOR: ServiceDescriptor = ServiceDescriptor {
         id: TEST_SERVICE_ID,
         name: "authorization-test",
+        description: "authorization test service",
         startup: StartupMode::Manual,
         dependencies: &[],
         restart: RestartPolicy::NEVER,
+        critical: false,
     };
 
     struct AuthorizationTestService;
@@ -1161,5 +1409,68 @@ mod tests {
             1
         );
         assert!(sessions.summary(expiring).is_none());
+    }
+
+    #[test]
+    fn persistent_account_snapshot_restores_identity_and_verifier() {
+        let mut blocks = vec![Block::new(); super::super::credentials::ARGON2_BLOCKS];
+        let mut workspace = CredentialWorkspace::new(&mut blocks).unwrap();
+        let mut entropy = TestEntropy(0);
+        let mut accounts = AccountStore::new();
+        let id = accounts
+            .provision_first_admin(
+                "Admin",
+                "System Admin",
+                password(b"correct horse battery"),
+                &mut entropy,
+                &mut workspace,
+            )
+            .unwrap();
+        let mut encoded = [0u8; 256];
+        let length = accounts.encode_persistent(&mut encoded).unwrap();
+        assert!(!encoded[..length]
+            .windows(b"correct horse battery".len())
+            .any(|window| window == b"correct horse battery"));
+
+        let mut restored = AccountStore::decode_persistent(&encoded[..length]).unwrap();
+        let principal = restored
+            .authenticate("admin", password(b"correct horse battery"), 1, &mut workspace)
+            .unwrap();
+        restored
+            .authorize(&principal, Capability::ManageAccounts)
+            .unwrap();
+        assert_eq!(restored.account(id).unwrap().display_name(), "System Admin");
+    }
+
+    #[test]
+    fn account_snapshot_rejects_truncation_and_duplicate_identifiers() {
+        let mut blocks = vec![Block::new(); super::super::credentials::ARGON2_BLOCKS];
+        let mut workspace = CredentialWorkspace::new(&mut blocks).unwrap();
+        let mut entropy = TestEntropy(0);
+        let mut accounts = AccountStore::new();
+        accounts
+            .provision_first_admin(
+                "Admin",
+                "System Admin",
+                password(b"correct horse battery"),
+                &mut entropy,
+                &mut workspace,
+            )
+            .unwrap();
+        let mut encoded = [0u8; 256];
+        let length = accounts.encode_persistent(&mut encoded).unwrap();
+        assert!(matches!(
+            AccountStore::decode_persistent(&encoded[..length - 1]),
+            Err(SecurityError::InvalidPersistentData)
+        ));
+        let mut duplicate = encoded;
+        let record_length = length - 7;
+        duplicate[6] = 2;
+        duplicate[length..length + record_length]
+            .copy_from_slice(&encoded[7..length]);
+        assert!(matches!(
+            AccountStore::decode_persistent(&duplicate[..length + record_length]),
+            Err(SecurityError::InvalidPersistentData)
+        ));
     }
 }

@@ -126,7 +126,11 @@ pub fn dispatch(irq: u8, frame: &mut InterruptFrame) {
     // atomic exchange. Interrupt entry serializes execution on the current CPU.
     let handler: IrqHandler = unsafe { core::mem::transmute(pointer) };
     handler(frame);
-    send_eoi(irq);
+    if super::apic::initialized() {
+        super::apic::send_eoi();
+    } else {
+        send_eoi(irq);
+    }
 }
 
 pub fn register_msi(handler: IrqHandler) -> Result<(), IrqError> {
@@ -153,6 +157,17 @@ pub fn dispatch_msi(frame: &mut InterruptFrame) {
     let handler: IrqHandler = unsafe { core::mem::transmute(pointer) };
     handler(frame);
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pit_irq_handler(_frame: &mut InterruptFrame) {
+    super::apic::pit_handler();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn keyboard_irq_handler(_frame: &mut InterruptFrame) {}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn mouse_irq_handler(_frame: &mut InterruptFrame) {}
 
 fn unmask(irq: u8) {
     let mut mask_bits = PIC_MASKS.load(Ordering::Acquire);

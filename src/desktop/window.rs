@@ -41,10 +41,13 @@ pub enum AppId {
     HardwareDiagnostics = 12,
     GameCenter = 13,
     Terminal = 14,
+    ServiceManager = 15,
+    SystemLogs = 16,
+    StorageStatus = 17,
 }
 
 impl AppId {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 17] = [
         Self::Welcome,
         Self::Files,
         Self::Settings,
@@ -59,6 +62,9 @@ impl AppId {
         Self::HardwareDiagnostics,
         Self::GameCenter,
         Self::Terminal,
+        Self::ServiceManager,
+        Self::SystemLogs,
+        Self::StorageStatus,
     ];
 
     pub const fn title(self) -> &'static str {
@@ -77,6 +83,9 @@ impl AppId {
             Self::HardwareDiagnostics => "HARDWARE DIAGNOSTICS",
             Self::GameCenter => "GAME CENTER",
             Self::Terminal => "NEPOS TERMINAL",
+            Self::ServiceManager => "SERVICE MANAGER",
+            Self::SystemLogs => "SYSTEM LOG VIEWER",
+            Self::StorageStatus => "STORAGE STATUS",
         }
     }
 
@@ -100,6 +109,9 @@ impl AppId {
             Self::HardwareDiagnostics => "NepOS Hardware Diagnostics",
             Self::GameCenter => "NepOS Game Center",
             Self::Terminal => "NepOS Terminal",
+            Self::ServiceManager => "NepOS Service Manager",
+            Self::SystemLogs => "NepOS System Log Viewer",
+            Self::StorageStatus => "NepOS Storage Status",
         }
     }
 
@@ -123,6 +135,9 @@ impl AppId {
             Self::HardwareDiagnostics => "HARDWARE",
             Self::GameCenter => "GAMES",
             Self::Terminal => "DEVELOPMENT",
+            Self::ServiceManager => "SYSTEM",
+            Self::SystemLogs => "SYSTEM",
+            Self::StorageStatus => "SYSTEM",
         }
     }
 
@@ -142,6 +157,9 @@ impl AppId {
             Self::HardwareDiagnostics => "assets/icons/nepos-task-manager.svg",
             Self::GameCenter => "assets/icons/nepos-media-player.svg",
             Self::Terminal => "assets/icons/nepos-terminal.svg",
+            Self::ServiceManager => "assets/icons/nepos-task-manager.svg",
+            Self::SystemLogs => "assets/icons/nepos-task-manager.svg",
+            Self::StorageStatus => "assets/icons/nepos-task-manager.svg",
         }
     }
 }
@@ -508,6 +526,41 @@ impl<'a> WindowManager<'a> {
             111,
             Color::rgb(42, 59, 70),
             TextAlign::Center,
+        )?;
+        Ok(())
+    }
+
+    pub fn set_settings_persistence_state<F: Font>(
+        &mut self,
+        id: WindowId,
+        font: &F,
+        status: &str,
+    ) -> Result<(), WindowError> {
+        let index = self.find_index(id).ok_or(WindowError::NotFound)?;
+        if !self.windows[index].is_some_and(|window| window.app == AppId::Settings) {
+            return Err(WindowError::NotFound);
+        }
+        let start = index * self.surface_size;
+        let mut surface = Surface::new(
+            &mut self.surface_bytes[start..start + self.surface_size],
+            self.surface_width,
+            self.surface_height,
+            self.surface_pitch,
+            self.format,
+        )?;
+        drawing::fill_rect(
+            &mut surface,
+            Rect::new(8, 86, 224, 12),
+            Color::rgb(240, 246, 249),
+        )?;
+        draw_text(
+            &mut surface,
+            font,
+            status,
+            10,
+            88,
+            Color::rgb(42, 84, 105),
+            TextAlign::Left,
         )?;
         Ok(())
     }

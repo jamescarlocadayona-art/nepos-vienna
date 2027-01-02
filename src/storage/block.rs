@@ -67,25 +67,29 @@ impl<const LIMIT: usize> BlockDeviceRegistry<LIMIT> {
         if self.records[..self.count]
             .iter()
             .flatten()
-            .any(|entry| entry.id == id)
+            .any(|entry| entry.id == id && entry.status == BlockDeviceStatus::Present)
         {
             return Err(BlockRegistryError::DuplicateId);
         }
-        if self.count == LIMIT {
-            return Err(BlockRegistryError::CapacityReached);
-        }
+        let index = self.records[..self.count]
+            .iter()
+            .position(|entry| {
+                entry.is_none_or(|record| record.status == BlockDeviceStatus::Removed)
+            })
+            .or_else(|| (self.count < LIMIT).then_some(self.count))
+            .ok_or(BlockRegistryError::CapacityReached)?;
         let info = device.identify()?;
         if info.block_size == 0 || info.block_count == 0 {
             return Err(BlockRegistryError::InvalidBuffer);
         }
-        self.devices[self.count] = Some((id, device));
-        self.records[self.count] = Some(RegisteredBlockDevice {
+        self.devices[index] = Some((id, device));
+        self.records[index] = Some(RegisteredBlockDevice {
             id,
             status: BlockDeviceStatus::Present,
             read_only,
             info,
         });
-        self.count += 1;
+        self.count = self.count.max(index + 1);
         Ok(info)
     }
 
@@ -280,5 +284,22 @@ mod tests {
             registry.read(1, u64::MAX, &mut sector),
             Err(BlockRegistryError::OutOfRange)
         );
+    }
+
+    #[test]
+    fn removed_registry_slots_are_reused_for_device_reregistration() {
+        let first = Box::leak(Box::new(MemoryBlock {
+            bytes: vec![0; 4096],
+        }));
+        let second = Box::leak(Box::new(MemoryBlock {
+            bytes: vec![0x5a; 4096],
+        }));
+        let mut registry = BlockDeviceRegistry::<1>::new();
+        registry.register(1, first).unwrap();
+        registry.remove(1).unwrap();
+        registry.register(1, second).unwrap();
+        let mut sector = [0; 512];
+        registry.read(1, 0, &mut sector).unwrap();
+        assert_eq!(sector[0], 0x5a);
     }
 }

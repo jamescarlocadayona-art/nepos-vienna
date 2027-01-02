@@ -62,7 +62,11 @@ impl PhysicalReader for DirectMapReader<'_> {
         if !covered {
             return None;
         }
-        let virtual_address = self.hhdm_offset.checked_add(physical_address)?;
+        let virtual_address = if physical_address < self.hhdm_offset {
+            physical_address
+        } else {
+            self.hhdm_offset.checked_add(physical_address)?
+        };
         let virtual_end = virtual_address.checked_add(length_u64)?;
         if !is_canonical(virtual_address)
             || !is_canonical(virtual_end - 1)
@@ -147,6 +151,10 @@ pub struct MadtInfo {
     pub io_apics: u16,
     pub interrupt_overrides: u16,
     pub x2apic_processors: u16,
+    pub io_apic_address: Option<u64>,
+    pub io_apic_gsi_base: u32,
+    pub irq0_override_gsi: Option<u32>,
+    pub irq0_override_flags: u16,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -322,12 +330,22 @@ pub fn parse_madt(table: &ValidatedTable<'_>) -> Result<MadtInfo, AcpiError> {
                     return Err(AcpiError::InvalidMadtEntry);
                 }
                 info.io_apics = info.io_apics.saturating_add(1);
+                info.io_apic_address =
+                    Some(read_u32(entry, 4).ok_or(AcpiError::InvalidMadtEntry)? as u64);
+                info.io_apic_gsi_base = read_u32(entry, 8).ok_or(AcpiError::InvalidMadtEntry)?;
             }
             2 => {
                 if length < 10 {
                     return Err(AcpiError::InvalidMadtEntry);
                 }
                 info.interrupt_overrides = info.interrupt_overrides.saturating_add(1);
+                let source = *entry.get(3).ok_or(AcpiError::InvalidMadtEntry)?;
+                if source == 0 {
+                    info.irq0_override_gsi =
+                        Some(read_u32(entry, 4).ok_or(AcpiError::InvalidMadtEntry)?);
+                    info.irq0_override_flags =
+                        read_u16(entry, 8).ok_or(AcpiError::InvalidMadtEntry)? as u16;
+                }
             }
             5 => {
                 if length < 12 {

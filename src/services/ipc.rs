@@ -11,6 +11,18 @@ pub enum IpcError {
     PayloadTooLarge,
     SenderNotAllowed,
     SequenceExhausted,
+    InvalidMessage,
+    Disconnected,
+    TimeoutUnsupported,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct IpcDiagnostics {
+    pub sent: u64,
+    pub received: u64,
+    pub rejected: u64,
+    pub disconnected: u64,
+    pub overflowed: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -56,6 +68,7 @@ pub struct IpcBroker<const ENDPOINTS: usize, const QUEUE: usize> {
     endpoint_count: usize,
     messages: [Option<IpcMessage>; QUEUE],
     next_sequence: u64,
+    diagnostics: IpcDiagnostics,
 }
 
 impl<const ENDPOINTS: usize, const QUEUE: usize> IpcBroker<ENDPOINTS, QUEUE> {
@@ -65,6 +78,13 @@ impl<const ENDPOINTS: usize, const QUEUE: usize> IpcBroker<ENDPOINTS, QUEUE> {
             endpoint_count: 0,
             messages: [None; QUEUE],
             next_sequence: 1,
+            diagnostics: IpcDiagnostics {
+                sent: 0,
+                received: 0,
+                rejected: 0,
+                disconnected: 0,
+                overflowed: 0,
+            },
         }
     }
 
@@ -94,7 +114,12 @@ impl<const ENDPOINTS: usize, const QUEUE: usize> IpcBroker<ENDPOINTS, QUEUE> {
         kind: u16,
         payload: &[u8],
     ) -> Result<u64, IpcError> {
+        if kind == 0 {
+            self.diagnostics.rejected = self.diagnostics.rejected.saturating_add(1);
+            return Err(IpcError::InvalidMessage);
+        }
         if payload.len() > MAX_IPC_PAYLOAD {
+            self.diagnostics.rejected = self.diagnostics.rejected.saturating_add(1);
             return Err(IpcError::PayloadTooLarge);
         }
         if self.endpoint(sender).is_none() {
@@ -108,7 +133,10 @@ impl<const ENDPOINTS: usize, const QUEUE: usize> IpcBroker<ENDPOINTS, QUEUE> {
             .messages
             .iter()
             .position(Option::is_none)
-            .ok_or(IpcError::QueueCapacityReached)?;
+            .ok_or_else(|| {
+                self.diagnostics.overflowed = self.diagnostics.overflowed.saturating_add(1);
+                IpcError::QueueCapacityReached
+            })?;
         let sequence = self.next_sequence;
         self.next_sequence = self
             .next_sequence
@@ -124,6 +152,7 @@ impl<const ENDPOINTS: usize, const QUEUE: usize> IpcBroker<ENDPOINTS, QUEUE> {
             payload: bytes,
             payload_len: payload.len() as u8,
         });
+        self.diagnostics.sent = self.diagnostics.sent.saturating_add(1);
         Ok(sequence)
     }
 
@@ -142,11 +171,59 @@ impl<const ENDPOINTS: usize, const QUEUE: usize> IpcBroker<ENDPOINTS, QUEUE> {
             })
             .min_by_key(|(_, sequence)| *sequence)
             .map(|(index, _)| index);
-        Ok(next.and_then(|index| self.messages[index].take()))
+        if let Some(index) = next {
+            let message = self.messages[index].take();
+            if message.is_some() {
+                self.diagnostics.received = self.diagnostics.received.saturating_add(1);
+            }
+            Ok(message)
+        } else {
+            Ok(None)
+        }
     }
 
     pub fn queued(&self) -> usize {
         self.messages.iter().flatten().count()
+    }
+
+    pub fn queued_for(&self, receiver: ServiceId) -> usize {
+        self.messages
+            .iter()
+            .flatten()
+            .filter(|message| message.destination == receiver)
+            .count()
+    }
+
+    pub fn diagnostics(&self) -> IpcDiagnostics {
+        self.diagnostics
+    }
+
+    pub fn disconnect(&mut self, service: ServiceId) -> Result<(), IpcError> {
+        let index = self.endpoints[..self.endpoint_count]
+            .iter()
+            .position(|endpoint| endpoint.is_some_and(|endpoint| endpoint.service == service))
+            .ok_or(IpcError::InvalidService)?;
+        self.endpoints[index] = None;
+        let mut remaining = 0usize;
+        for endpoint_index in 0..ENDPOINTS {
+            if let Some(endpoint) = self.endpoints[endpoint_index] {
+                self.endpoints[remaining] = Some(endpoint);
+                remaining += 1;
+            }
+        }
+        for endpoint_index in remaining..ENDPOINTS {
+            self.endpoints[endpoint_index] = None;
+        }
+        self.endpoint_count = remaining;
+        for message in &mut self.messages {
+            if message
+                .is_some_and(|message| message.sender == service || message.destination == service)
+            {
+                *message = None;
+                self.diagnostics.disconnected = self.diagnostics.disconnected.saturating_add(1);
+            }
+        }
+        Ok(())
     }
 
     fn endpoint(&self, service: ServiceId) -> Option<Endpoint> {
@@ -205,6 +282,25 @@ mod tests {
         assert_eq!(
             broker.send(SOURCE, TARGET, 2, b"two"),
             Err(IpcError::QueueCapacityReached)
+        );
+        assert_eq!(broker.diagnostics().overflowed, 1);
+    }
+
+    #[test]
+    fn ipc_rejects_invalid_messages_and_drops_disconnected_queues() {
+        let mut broker = IpcBroker::<2, 2>::new();
+        broker.register_endpoint(SOURCE, NO_SENDERS).unwrap();
+        broker.register_endpoint(TARGET, SOURCE_ALLOWED).unwrap();
+        assert_eq!(
+            broker.send(SOURCE, TARGET, 0, b"bad"),
+            Err(IpcError::InvalidMessage)
+        );
+        broker.send(SOURCE, TARGET, 1, b"pending").unwrap();
+        broker.disconnect(TARGET).unwrap();
+        assert_eq!(broker.queued(), 0);
+        assert_eq!(
+            broker.send(SOURCE, TARGET, 1, b"x"),
+            Err(IpcError::InvalidService)
         );
     }
 }

@@ -191,6 +191,17 @@ pub(super) struct CredentialVerifier {
 }
 
 impl CredentialVerifier {
+    pub(super) fn from_persistent_parts(
+        salt: [u8; SALT_BYTES],
+        digest: [u8; DIGEST_BYTES],
+    ) -> Self {
+        Self { salt, digest }
+    }
+
+    pub(super) fn persistent_parts(&self) -> (&[u8; SALT_BYTES], &[u8; DIGEST_BYTES]) {
+        (&self.salt, &self.digest)
+    }
+
     pub(super) fn create(
         password: &[u8],
         random: &mut impl SecureRandomSource,

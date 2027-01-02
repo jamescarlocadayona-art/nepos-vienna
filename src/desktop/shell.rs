@@ -9,7 +9,9 @@ use crate::graphics::{
     text::draw_text,
     GraphicsError,
 };
-use crate::settings::{SettingKey, SettingScope, SettingValue, SettingsManager};
+use crate::services::{ServiceId, ServiceStatus, MAX_SERVICES};
+use crate::settings::{SettingEntry, SettingKey, SettingScope, SettingValue, SettingsManager};
+use crate::storage::{BlockDeviceStatus, RegisteredBlockDevice};
 use crate::{
     build_info::{BuildChannel, BuildMetadata},
     feedback::{FeedbackApplication, FeedbackContext},
@@ -56,6 +58,17 @@ pub struct DesktopShell<'a> {
     feedback_dialog: FeedbackDialog,
     system_log: LogStore<64>,
     terminal: TerminalSession,
+    service_statuses: [Option<ServiceStatus>; MAX_SERVICES],
+    service_selected: Option<usize>,
+    pending_service_action: Option<(ServiceId, &'static str)>,
+    service_action_status: &'static str,
+    persistent_logs: [Option<LogRecord>; crate::services::MAX_PERSISTED_LOGS],
+    storage_devices: [Option<RegisteredBlockDevice>; 8],
+    persistent_volume: Option<u64>,
+    recovery_status: Option<(u64, bool)>,
+    persistence_available: bool,
+    persistence_writable: bool,
+    settings_save_status: &'static str,
 }
 
 impl<'a> DesktopShell<'a> {
@@ -109,6 +122,17 @@ impl<'a> DesktopShell<'a> {
             feedback_dialog: FeedbackDialog::new(),
             system_log,
             terminal: TerminalSession::new(),
+            service_statuses: [None; MAX_SERVICES],
+            service_selected: None,
+            pending_service_action: None,
+            service_action_status: "NO SERVICE OPERATION",
+            persistent_logs: [None; crate::services::MAX_PERSISTED_LOGS],
+            storage_devices: [None; 8],
+            persistent_volume: None,
+            recovery_status: None,
+            persistence_available: false,
+            persistence_writable: false,
+            settings_save_status: "PERSISTENCE UNAVAILABLE",
         })
     }
 
@@ -137,6 +161,66 @@ impl<'a> DesktopShell<'a> {
 
     pub fn settings_mut(&mut self) -> &mut SettingsManager<64> {
         &mut self.settings
+    }
+
+    pub fn restore_persistent_settings(
+        &mut self,
+        entries: &[Option<SettingEntry>; 4],
+        persistence_available: bool,
+    ) -> Result<(), DesktopError> {
+        self.settings
+            .set_persistence_available(persistence_available);
+        for entry in entries.iter().flatten() {
+            if entry.scope == SettingScope::User {
+                self.settings.set_user_preference(entry.key, entry.value)?;
+            }
+        }
+        self.settings_save_status = if persistence_available {
+            "READY - SAVES ON CHANGE"
+        } else {
+            "PERSISTENCE UNAVAILABLE"
+        };
+        self.apply_settings_theme()
+    }
+
+    pub fn persistent_desktop_settings(&self) -> [Option<SettingEntry>; 4] {
+        let keys = [
+            SettingKey::FontFamily,
+            SettingKey::TextScale,
+            SettingKey::FontWeight,
+            SettingKey::FeedbackEnabled,
+        ];
+        core::array::from_fn(|index| {
+            self.settings
+                .entries()
+                .find(|entry| entry.scope == SettingScope::User && entry.key == keys[index])
+        })
+    }
+
+    pub fn set_settings_save_result(&mut self, success: bool) -> Result<(), DesktopError> {
+        self.settings_save_status = if success {
+            "SAVED TO SYSTEM VOLUME"
+        } else {
+            "SAVE FAILED - CHECK STORAGE"
+        };
+        self.refresh_settings_window()
+    }
+
+    pub fn set_persistent_diagnostics(
+        &mut self,
+        logs: [Option<LogRecord>; crate::services::MAX_PERSISTED_LOGS],
+        devices: [Option<RegisteredBlockDevice>; 8],
+        persistence_available: bool,
+        persistence_writable: bool,
+        volume_partition_lba: Option<u64>,
+        recovery_status: Option<(u64, bool)>,
+    ) {
+        self.persistent_logs = logs;
+        self.storage_devices = devices;
+        self.persistence_available = persistence_available;
+        self.persistence_writable = persistence_writable;
+        self.persistent_volume = volume_partition_lba;
+        self.recovery_status = recovery_status;
     }
 
     pub fn set_feedback_enabled(&mut self, enabled: bool) -> Result<(), DesktopError> {
@@ -178,6 +262,50 @@ impl<'a> DesktopShell<'a> {
 
     pub fn system_events(&self) -> impl Iterator<Item = LogRecord> + '_ {
         self.system_log.records()
+    }
+
+    pub fn set_service_statuses(&mut self, statuses: [Option<ServiceStatus>; MAX_SERVICES]) {
+        self.service_statuses = statuses;
+    }
+
+    pub fn take_service_action(&mut self) -> Option<(ServiceId, &'static str)> {
+        self.pending_service_action.take()
+    }
+
+    pub const fn service_action_status(&self) -> &'static str {
+        self.service_action_status
+    }
+
+    pub fn set_service_action_result(
+        &mut self,
+        action: &'static str,
+        result: Result<(), crate::services::ServiceError>,
+    ) -> Result<(), DesktopError> {
+        self.service_action_status = match (action, result) {
+            (_, Err(crate::services::ServiceError::CriticalServiceProtected)) => {
+                "OPERATION BLOCKED: CRITICAL SERVICE"
+            }
+            (_, Err(crate::services::ServiceError::DependencyFailed)) => {
+                "OPERATION FAILED: DEPENDENCY"
+            }
+            (_, Err(_)) => "OPERATION FAILED",
+            ("start", Ok(())) => "SERVICE STARTED",
+            ("stop", Ok(())) => "SERVICE STOPPED",
+            ("restart", Ok(())) => "SERVICE RESTARTED",
+            ("refresh", Ok(())) => "STATUS REFRESHED",
+            ("startup", Ok(())) => "STARTUP POLICY SAVED",
+            (_, Ok(())) => "OPERATION COMPLETED",
+        };
+        let manager_window = {
+            self.windows
+                .windows()
+                .find(|window| window.app == AppId::ServiceManager)
+                .map(|window| window.id)
+        };
+        if let Some(id) = manager_window {
+            self.render_service_manager_surface(id)?;
+        }
+        Ok(())
     }
 
     pub fn export_diagnostics<W: core::fmt::Write>(&self, output: &mut W) -> core::fmt::Result {
@@ -279,6 +407,8 @@ impl<'a> DesktopShell<'a> {
             weight,
             self.feedback_center.enabled(),
         )?;
+        self.windows
+            .set_settings_persistence_state(id, &self.fonts, self.settings_save_status)?;
         Ok(())
     }
 
@@ -292,6 +422,9 @@ impl<'a> DesktopShell<'a> {
             match app {
                 AppId::Files => self.render_explorer_surface(id)?,
                 AppId::Terminal => self.render_terminal_surface(id)?,
+                AppId::ServiceManager => self.render_service_manager_surface(id)?,
+                AppId::SystemLogs => self.render_system_logs_surface(id)?,
+                AppId::StorageStatus => self.render_storage_status_surface(id)?,
                 _ => {}
             }
         }
@@ -616,6 +749,44 @@ impl<'a> DesktopShell<'a> {
                     self.handle_settings_click(id, surface_x, surface_y)?;
                 }
             }
+            if self
+                .windows
+                .window_info(id)
+                .is_some_and(|window| window.app == AppId::ServiceManager)
+            {
+                if let Some((local_x, local_y, client_width, client_height)) =
+                    self.windows.client_coordinates(id, x, y)
+                {
+                    let surface_x = local_x * SURFACE_WIDTH / client_width;
+                    let surface_y = local_y * SURFACE_HEIGHT / client_height;
+                    let statuses: [Option<ServiceStatus>; MAX_SERVICES] = self.service_statuses;
+                    if (24..104).contains(&surface_y) {
+                        let index = (surface_y as usize - 24) / 20;
+                        if index < MAX_SERVICES && statuses[index].is_some() {
+                            self.service_selected = Some(index);
+                            self.render_service_manager_surface(id)?;
+                        }
+                    }
+                    if (118..132).contains(&surface_y) {
+                        let action_index = ((surface_x as i32 - 4) / 46).clamp(0, 4) as usize;
+                        if let Some(status) =
+                            self.service_selected.and_then(|index| statuses[index])
+                        {
+                            if status.critical && matches!(action_index, 1 | 2 | 4) {
+                                return Ok(());
+                            }
+                            let action = match action_index {
+                                0 => "start",
+                                1 => "stop",
+                                2 => "restart",
+                                3 => "refresh",
+                                _ => "startup",
+                            };
+                            self.pending_service_action = Some((status.id, action));
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -769,6 +940,12 @@ impl<'a> DesktopShell<'a> {
                 self.render_terminal_surface(id)?;
             } else if app == AppId::Settings {
                 self.refresh_settings_window()?;
+            } else if app == AppId::ServiceManager {
+                self.render_service_manager_surface(id)?;
+            } else if app == AppId::SystemLogs {
+                self.render_system_logs_surface(id)?;
+            } else if app == AppId::StorageStatus {
+                self.render_storage_status_surface(id)?;
             }
             return Ok(id);
         }
@@ -780,6 +957,10 @@ impl<'a> DesktopShell<'a> {
             self.render_explorer_surface(id)?;
         } else if app == AppId::Terminal {
             self.render_terminal_surface(id)?;
+        } else if app == AppId::SystemLogs {
+            self.render_system_logs_surface(id)?;
+        } else if app == AppId::StorageStatus {
+            self.render_storage_status_surface(id)?;
         }
         self.record_system_event(LogLevel::Info, app.title(), "application window opened")?;
         Ok(id)
@@ -804,6 +985,342 @@ impl<'a> DesktopShell<'a> {
     fn render_terminal_surface(&mut self, id: WindowId) -> Result<(), DesktopError> {
         let mut surface = self.windows.surface_mut(id)?;
         self.terminal.render(&mut surface, &self.fonts)?;
+        Ok(())
+    }
+
+    fn render_service_manager_surface(&mut self, id: WindowId) -> Result<(), DesktopError> {
+        let mut surface = self.windows.surface_mut(id)?;
+        drawing::clear(&mut surface, Color::rgb(238, 246, 248))?;
+        draw_text(
+            &mut surface,
+            &self.fonts,
+            "SERVICE MANAGER",
+            8,
+            8,
+            self.theme.text,
+            TextAlign::Left,
+        )?;
+        for (index, status) in self.service_statuses.iter().flatten().take(4).enumerate() {
+            let y = 24 + index as i32 * 20;
+            let selected = self.service_selected == Some(index);
+            if selected {
+                drawing::fill_rect(
+                    &mut surface,
+                    Rect::new(4, y - 3, 232, 18),
+                    Color::rgb(194, 224, 238),
+                )?;
+            }
+            let line = status.name;
+            draw_text(
+                &mut surface,
+                &self.fonts,
+                line,
+                8,
+                y,
+                self.theme.text,
+                TextAlign::Left,
+            )?;
+            draw_text(
+                &mut surface,
+                &self.fonts,
+                service_state_label(status.state),
+                232,
+                y,
+                self.theme.text,
+                TextAlign::Right,
+            )?;
+        }
+        if let Some(status) = self
+            .service_selected
+            .and_then(|index| self.service_statuses[index])
+        {
+            let diagnostic = match status.last_error {
+                Some(crate::services::ServiceError::InitializationFailed) => {
+                    "ERROR: INITIALIZATION FAILED"
+                }
+                Some(crate::services::ServiceError::StartFailed) => "ERROR: START FAILED",
+                Some(crate::services::ServiceError::StopFailed) => "ERROR: STOP FAILED",
+                Some(crate::services::ServiceError::DependencyFailed) => "ERROR: DEPENDENCY FAILED",
+                Some(_) => "ERROR: SERVICE FAILED",
+                None => "NO RECENT STARTUP ERROR",
+            };
+            draw_text(
+                &mut surface,
+                &self.fonts,
+                self.service_action_status,
+                8,
+                88,
+                self.theme.text,
+                TextAlign::Left,
+            )?;
+            draw_text(
+                &mut surface,
+                &self.fonts,
+                diagnostic,
+                8,
+                80,
+                self.theme.text,
+                TextAlign::Left,
+            )?;
+            let dependency_text = if let Some(dependency) = status.dependencies.first() {
+                self.service_statuses
+                    .iter()
+                    .flatten()
+                    .find(|candidate| candidate.id == *dependency)
+                    .map(|dependency_status| {
+                        (
+                            dependency_status.name,
+                            service_state_label(dependency_status.state),
+                        )
+                    })
+            } else {
+                None
+            };
+            if let Some((name, state)) = dependency_text {
+                draw_text(
+                    &mut surface,
+                    &self.fonts,
+                    name,
+                    8,
+                    96,
+                    self.theme.text,
+                    TextAlign::Left,
+                )?;
+                draw_text(
+                    &mut surface,
+                    &self.fonts,
+                    state,
+                    232,
+                    96,
+                    self.theme.text,
+                    TextAlign::Right,
+                )?;
+            } else {
+                draw_text(
+                    &mut surface,
+                    &self.fonts,
+                    if status.dependencies.is_empty() {
+                        "DEPENDENCIES: NONE"
+                    } else {
+                        "DEPENDENCY STATUS: UNAVAILABLE"
+                    },
+                    8,
+                    96,
+                    self.theme.text,
+                    TextAlign::Left,
+                )?;
+            }
+            draw_text(
+                &mut surface,
+                &self.fonts,
+                status.description,
+                8,
+                104,
+                self.theme.text,
+                TextAlign::Left,
+            )?;
+            let startup = match status.startup {
+                crate::services::StartupMode::Automatic => "STARTUP: AUTOMATIC",
+                crate::services::StartupMode::Manual => "STARTUP: MANUAL",
+            };
+            draw_text(
+                &mut surface,
+                &self.fonts,
+                startup,
+                8,
+                112,
+                self.theme.text,
+                TextAlign::Left,
+            )?;
+        }
+        let critical = self
+            .service_selected
+            .and_then(|index| self.service_statuses[index])
+            .is_some_and(|status| status.critical);
+        for (index, label) in [
+            "START",
+            if critical { "LOCKED" } else { "STOP" },
+            if critical { "LOCKED" } else { "RESTART" },
+            "REFRESH",
+            if critical { "LOCKED" } else { "STARTUP" },
+        ]
+        .iter()
+        .enumerate()
+        {
+            let x = 4 + index as i32 * 46;
+            drawing::draw_rounded_rect(
+                &mut surface,
+                Rect::new(x, 118, 44, 14),
+                3,
+                Color::rgb(74, 145, 176),
+                true,
+            )?;
+            draw_text(
+                &mut surface,
+                &self.fonts,
+                label,
+                x + 22,
+                125,
+                Color::WHITE,
+                TextAlign::Center,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn render_system_logs_surface(&mut self, id: WindowId) -> Result<(), DesktopError> {
+        let mut surface = self.windows.surface_mut(id)?;
+        drawing::clear(&mut surface, Color::rgb(238, 246, 248))?;
+        draw_text(
+            &mut surface,
+            &self.fonts,
+            "PERSISTED SYSTEM LOG",
+            8,
+            8,
+            self.theme.text,
+            TextAlign::Left,
+        )?;
+        let records: [Option<LogRecord>; crate::services::MAX_PERSISTED_LOGS] =
+            self.persistent_logs;
+        let start = records.len().saturating_sub(5);
+        let visible = records.iter().skip(start).flatten().copied();
+        for (index, record) in visible.enumerate() {
+            let y = 24 + index as i32 * 20;
+            draw_text(
+                &mut surface,
+                &self.fonts,
+                record.source.as_str(),
+                8,
+                y,
+                self.theme.text,
+                TextAlign::Left,
+            )?;
+            draw_text(
+                &mut surface,
+                &self.fonts,
+                log_level_label(record.level),
+                232,
+                y,
+                self.theme.text,
+                TextAlign::Right,
+            )?;
+            draw_text(
+                &mut surface,
+                &self.fonts,
+                record.message.as_str(),
+                8,
+                y + 8,
+                self.theme.text,
+                TextAlign::Left,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn render_storage_status_surface(&mut self, id: WindowId) -> Result<(), DesktopError> {
+        let mut surface = self.windows.surface_mut(id)?;
+        drawing::clear(&mut surface, Color::rgb(238, 246, 248))?;
+        draw_text(
+            &mut surface,
+            &self.fonts,
+            "STORAGE AND RECOVERY STATUS",
+            8,
+            8,
+            self.theme.text,
+            TextAlign::Left,
+        )?;
+        let persistence = match (self.persistence_available, self.persistence_writable) {
+            (true, true) => "SYSTEM VOLUME: MOUNTED / WRITABLE",
+            (true, false) => "SYSTEM VOLUME: MOUNTED / READ ONLY",
+            (false, _) => "SYSTEM VOLUME: UNAVAILABLE",
+        };
+        draw_text(
+            &mut surface,
+            &self.fonts,
+            persistence,
+            8,
+            24,
+            self.theme.text,
+            TextAlign::Left,
+        )?;
+        if let Some(partition_lba) = self.persistent_volume {
+            let mut text = FixedText::<48>::new();
+            let _ = write!(&mut text, "NEPOS SYS partition LBA {}", partition_lba);
+            draw_text(
+                &mut surface,
+                &self.fonts,
+                text.as_str(),
+                8,
+                34,
+                self.theme.text,
+                TextAlign::Left,
+            )?;
+        }
+        draw_text(
+            &mut surface,
+            &self.fonts,
+            "RECOVERY: SAFE STATUS ONLY; NO REPAIR WRITES",
+            8,
+            46,
+            self.theme.text,
+            TextAlign::Left,
+        )?;
+        let mut boot_text = FixedText::<48>::new();
+        match self.recovery_status {
+            Some((count, true)) => {
+                let _ = write!(&mut boot_text, "BOOT {}: LAST START COMPLETE", count);
+            }
+            Some((count, false)) => {
+                let _ = write!(&mut boot_text, "BOOT {}: LAST START INCOMPLETE", count);
+            }
+            None => {
+                let _ = boot_text.write_str("PREVIOUS BOOT STATUS UNAVAILABLE");
+            }
+        }
+        draw_text(
+            &mut surface,
+            &self.fonts,
+            boot_text.as_str(),
+            8,
+            56,
+            self.theme.text,
+            TextAlign::Left,
+        )?;
+        let devices = self.storage_devices;
+        for (index, device) in devices.iter().flatten().take(4).enumerate() {
+            let y = 72 + index as i32 * 14;
+            let mut text = FixedText::<64>::new();
+            let state = match device.status {
+                BlockDeviceStatus::Present => "PRESENT",
+                BlockDeviceStatus::Removed => "REMOVED",
+            };
+            let kind = match device.id {
+                1..=8 => "BLOCK",
+                101..=108 => "AHCI",
+                201..=208 => "USB",
+                301..=308 => "NVME",
+                _ => "DISK",
+            };
+            let _ = write!(
+                &mut text,
+                "{} {} {}: {} x {}B {}",
+                kind,
+                device.id,
+                state,
+                device.info.block_count,
+                device.info.block_size,
+                if device.read_only { "RO" } else { "RW" }
+            );
+            draw_text(
+                &mut surface,
+                &self.fonts,
+                text.as_str(),
+                8,
+                y,
+                self.theme.text,
+                TextAlign::Left,
+            )?;
+        }
         Ok(())
     }
 
@@ -875,6 +1392,62 @@ impl<'a> DesktopShell<'a> {
     }
 }
 
+fn service_state_label(state: crate::services::ServiceState) -> &'static str {
+    use crate::services::ServiceState;
+    match state {
+        ServiceState::Registered => "REGISTERED",
+        ServiceState::Initializing => "INITIALIZING",
+        ServiceState::Initialized => "INITIALIZED",
+        ServiceState::Starting => "STARTING",
+        ServiceState::Running => "RUNNING",
+        ServiceState::Stopping => "STOPPING",
+        ServiceState::Stopped => "STOPPED",
+        ServiceState::Failed => "FAILED",
+        ServiceState::Disabled => "DISABLED",
+    }
+}
+
+fn log_level_label(level: LogLevel) -> &'static str {
+    match level {
+        LogLevel::Debug => "DEBUG",
+        LogLevel::Info => "INFO",
+        LogLevel::Warning => "WARN",
+        LogLevel::Error => "ERROR",
+        LogLevel::Critical => "CRITICAL",
+    }
+}
+
+struct FixedText<const N: usize> {
+    bytes: [u8; N],
+    length: usize,
+}
+
+impl<const N: usize> FixedText<N> {
+    const fn new() -> Self {
+        Self {
+            bytes: [0; N],
+            length: 0,
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.length]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> core::fmt::Write for FixedText<N> {
+    fn write_str(&mut self, value: &str) -> core::fmt::Result {
+        let end = self
+            .length
+            .checked_add(value.len())
+            .filter(|end| *end <= N)
+            .ok_or(core::fmt::Error)?;
+        self.bytes[self.length..end].copy_from_slice(value.as_bytes());
+        self.length = end;
+        Ok(())
+    }
+}
+
 fn draw_wallpaper<T: RasterTarget>(
     target: &mut T,
     theme: &Theme,
@@ -943,6 +1516,196 @@ mod tests {
 
     fn desktop_backing() -> Vec<u8> {
         vec![0; MAX_WINDOWS * SURFACE_WIDTH * SURFACE_HEIGHT * 4]
+    }
+
+    fn click_surface(shell: &mut DesktopShell<'_>, id: WindowId, x: usize, y: usize) {
+        let window = shell.window_manager().window_info(id).unwrap();
+        let client_width = window.width.saturating_sub(16) as usize;
+        let client_height = window.height.saturating_sub(TITLE_HEIGHT as u32 + 13) as usize;
+        let screen_x = window.x + 8 + (x * client_width / SURFACE_WIDTH) as i32;
+        let screen_y = window.y + TITLE_HEIGHT + 5 + (y * client_height / SURFACE_HEIGHT) as i32;
+        shell
+            .process_event(InputEvent::Pointer {
+                delta_x: i16::try_from(screen_x - shell.pointer_x).unwrap(),
+                delta_y: i16::try_from(shell.pointer_y - screen_y).unwrap(),
+                buttons: 1,
+            })
+            .unwrap();
+        shell
+            .process_event(InputEvent::Pointer {
+                delta_x: 0,
+                delta_y: 0,
+                buttons: 0,
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn desktop_settings_restore_and_export_only_supported_non_secret_preferences() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        let entries = [
+            Some(SettingEntry {
+                scope: SettingScope::User,
+                key: SettingKey::FontFamily,
+                value: SettingValue::Unsigned(1),
+            }),
+            Some(SettingEntry {
+                scope: SettingScope::User,
+                key: SettingKey::TextScale,
+                value: SettingValue::Unsigned(110),
+            }),
+            Some(SettingEntry {
+                scope: SettingScope::User,
+                key: SettingKey::FontWeight,
+                value: SettingValue::Unsigned(600),
+            }),
+            Some(SettingEntry {
+                scope: SettingScope::User,
+                key: SettingKey::FeedbackEnabled,
+                value: SettingValue::Boolean(false),
+            }),
+        ];
+        desktop.restore_persistent_settings(&entries, true).unwrap();
+        assert_eq!(desktop.persistent_desktop_settings(), entries);
+        assert_eq!(
+            desktop
+                .settings()
+                .get(SettingScope::User, SettingKey::TextScale),
+            Some(SettingValue::Unsigned(110))
+        );
+        desktop.set_settings_save_result(false).unwrap();
+        assert_eq!(desktop.settings_save_status, "SAVE FAILED - CHECK STORAGE");
+    }
+
+    #[test]
+    fn settings_controls_change_validated_preferences_for_persistence_bridge() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        desktop
+            .restore_persistent_settings(&[None; 4], true)
+            .unwrap();
+        let window = desktop.launch_app(AppId::Settings).unwrap();
+        let sequence = desktop.settings().change_sequence();
+        click_surface(&mut desktop, window, 80, 42);
+        assert_eq!(
+            desktop
+                .settings()
+                .get(SettingScope::User, SettingKey::FontFamily),
+            Some(SettingValue::Unsigned(1))
+        );
+        assert!(desktop.settings().change_sequence() > sequence);
+        assert!(desktop
+            .persistent_desktop_settings()
+            .iter()
+            .flatten()
+            .any(|entry| entry.key == SettingKey::FontFamily));
+    }
+
+    #[test]
+    fn log_viewer_and_storage_status_render_from_supplied_persistent_snapshots() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        let record = LogRecord {
+            sequence: 9,
+            timestamp_ms: Some(12),
+            level: LogLevel::Warning,
+            source: crate::services::BoundedText::new("recovery").unwrap(),
+            message: crate::services::BoundedText::new("previous boot incomplete").unwrap(),
+        };
+        desktop.set_persistent_diagnostics(
+            [Some(record); crate::services::MAX_PERSISTED_LOGS],
+            [Some(RegisteredBlockDevice {
+                id: 7,
+                status: BlockDeviceStatus::Present,
+                read_only: false,
+                info: crate::devices::StorageInfo {
+                    block_size: 512,
+                    block_count: 1024,
+                    removable: false,
+                },
+            }); 8],
+            true,
+            true,
+            Some(2048),
+            Some((4, false)),
+        );
+        let logs = desktop.launch_app(AppId::SystemLogs).unwrap();
+        let storage = desktop.launch_app(AppId::StorageStatus).unwrap();
+        assert_eq!(
+            desktop.window_manager().window_info(logs).unwrap().app,
+            AppId::SystemLogs
+        );
+        assert_eq!(
+            desktop.window_manager().window_info(storage).unwrap().app,
+            AppId::StorageStatus
+        );
+    }
+
+    #[test]
+    fn service_manager_actions_are_connected_and_critical_services_are_locked() {
+        let mut backing = desktop_backing();
+        let mut desktop = shell(&mut backing);
+        let critical_id = ServiceId::new(1).unwrap();
+        let status = ServiceStatus {
+            id: critical_id,
+            name: "critical-core",
+            description: "required system service",
+            startup: crate::services::StartupMode::Automatic,
+            dependencies: &[],
+            state: crate::services::ServiceState::Running,
+            failures: 0,
+            retry_at_ms: None,
+            last_error: None,
+            critical: true,
+        };
+        let mut statuses = [None; MAX_SERVICES];
+        statuses[0] = Some(status);
+        desktop.set_service_statuses(statuses);
+        let window = desktop.launch_app(AppId::ServiceManager).unwrap();
+        click_surface(&mut desktop, window, 20, 30);
+        click_surface(&mut desktop, window, 54, 123);
+        assert_eq!(desktop.take_service_action(), None);
+        click_surface(&mut desktop, window, 150, 123);
+        assert_eq!(
+            desktop.take_service_action(),
+            Some((critical_id, "refresh"))
+        );
+        desktop
+            .set_service_action_result(
+                "stop",
+                Err(crate::services::ServiceError::CriticalServiceProtected),
+            )
+            .unwrap();
+        assert_eq!(
+            desktop.service_action_status(),
+            "OPERATION BLOCKED: CRITICAL SERVICE"
+        );
+
+        let optional_id = ServiceId::new(7).unwrap();
+        statuses[0] = Some(ServiceStatus {
+            id: optional_id,
+            name: "optional-service",
+            description: "optional service",
+            startup: crate::services::StartupMode::Manual,
+            dependencies: &[],
+            state: crate::services::ServiceState::Stopped,
+            failures: 0,
+            retry_at_ms: None,
+            last_error: None,
+            critical: false,
+        });
+        desktop.set_service_statuses(statuses);
+        click_surface(&mut desktop, window, 20, 30);
+        click_surface(&mut desktop, window, 196, 123);
+        assert_eq!(
+            desktop.take_service_action(),
+            Some((optional_id, "startup"))
+        );
+        desktop
+            .set_service_action_result("startup", Ok(()))
+            .unwrap();
+        assert_eq!(desktop.service_action_status(), "STARTUP POLICY SAVED");
     }
 
     #[test]
@@ -1435,3 +2198,4 @@ mod tests {
         desktop.render(&mut target, "12:00", "01-01-27").unwrap();
     }
 }
+use core::fmt::Write as _;

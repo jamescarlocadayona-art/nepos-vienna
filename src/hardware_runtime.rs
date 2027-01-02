@@ -1,6 +1,6 @@
 use crate::{boot::BootInfo, kprintln};
 use nepos_kernel::{
-    acpi::{self, DirectMapReader},
+    acpi::{self, PhysicalReader},
     devices::{BlockDevice, DeviceError, StorageInfo},
     graphics::{
         color::Color,
@@ -16,12 +16,16 @@ use nepos_kernel::{
     network::HardwareCompatibilityRegistry,
     pci,
     storage::{
-        BlockDeviceRegistry, Fat32Error, Fat32Volume, PartitionKind, PartitionTable,
-        StorageController, StorageControllerKind,
+        BlockDeviceRegistry, Fat32Error, Fat32VfsFilesystem, Fat32Volume, MountKind, MountTable,
+        PartitionKind, PartitionTable, PersistentFileStore, PersistentStoreError,
+        StorageController, StorageControllerKind, UsbHostControllerKind, VfsFilesystem,
     },
 };
 
-use crate::drivers::{ahci::AhciBlockDevice, virtio_block::VirtioBlockDevice};
+use crate::drivers::xhci::XhciUsbStorage;
+use crate::drivers::{
+    ahci::AhciBlockDevice, nvme::NvmeBlockDevice, virtio_block::VirtioBlockDevice,
+};
 
 const STORAGE_DEVICE_LIMIT: usize = 8;
 const STORAGE_TEST_FILE: &[u8] = b"etc/nepos/storage-test.conf";
@@ -34,6 +38,40 @@ static mut VIRTIO_BLOCK_SLOT_COUNT: usize = 0;
 static mut AHCI_BLOCK_SLOTS: [core::mem::MaybeUninit<AhciBlockDevice>; STORAGE_DEVICE_LIMIT] =
     [const { core::mem::MaybeUninit::uninit() }; STORAGE_DEVICE_LIMIT];
 static mut AHCI_BLOCK_SLOT_COUNT: usize = 0;
+static mut NVME_BLOCK_SLOTS: [core::mem::MaybeUninit<NvmeBlockDevice>; STORAGE_DEVICE_LIMIT] =
+    [const { core::mem::MaybeUninit::uninit() }; STORAGE_DEVICE_LIMIT];
+static mut NVME_BLOCK_SLOT_COUNT: usize = 0;
+static mut XHCI_BLOCK_SLOTS: [core::mem::MaybeUninit<XhciUsbStorage>; STORAGE_DEVICE_LIMIT] =
+    [const { core::mem::MaybeUninit::uninit() }; STORAGE_DEVICE_LIMIT];
+static mut XHCI_BLOCK_SLOT_COUNT: usize = 0;
+#[derive(Clone, Copy)]
+struct SystemVolume {
+    device_id: u32,
+    partition_lba: u64,
+    partition_sectors: u64,
+}
+static mut SYSTEM_VOLUME: Option<SystemVolume> = None;
+static mut STORAGE_TEST_MODE_ACTIVE: Option<StorageTestMode> = None;
+static mut ROOT_VFS_TABLE: MountTable = MountTable::new();
+static mut ROOT_VFS_ADAPTER: core::mem::MaybeUninit<RegisteredBlockAdapter> =
+    core::mem::MaybeUninit::uninit();
+static mut ROOT_VFS_FILESYSTEM: core::mem::MaybeUninit<Fat32VfsFilesystem<'static>> =
+    core::mem::MaybeUninit::uninit();
+static mut ROOT_VFS_MOUNTED: bool = false;
+
+struct MappedAcpiReader;
+
+impl PhysicalReader for MappedAcpiReader {
+    fn read_physical(&self, physical_address: u64, length: usize) -> Option<&[u8]> {
+        if length == 0 {
+            return None;
+        }
+        let pointer =
+            crate::arch::x86_64::paging::map_mmio(physical_address, length).ok()? as *const u8;
+        // SAFETY: map_mmio mapped exactly this physical range as a unique volatile window.
+        Some(unsafe { core::slice::from_raw_parts(pointer, length) })
+    }
+}
 
 pub fn report(boot_info: &BootInfo<'_>) {
     report_memory(boot_info);
@@ -47,6 +85,13 @@ enum StorageTestMode {
     Write,
     Verify,
     Recovery,
+    Disconnect,
+    NvmeWrite,
+    NvmeVerify,
+    PersistentWrite,
+    PersistentVerify,
+    VfsWrite,
+    VfsVerify,
 }
 
 fn parse_storage_test_mode(boot_info: &BootInfo<'_>) -> Result<Option<StorageTestMode>, ()> {
@@ -63,6 +108,13 @@ fn parse_storage_test_mode(boot_info: &BootInfo<'_>) -> Result<Option<StorageTes
         b"mode=write\n" => Ok(Some(StorageTestMode::Write)),
         b"mode=verify\n" => Ok(Some(StorageTestMode::Verify)),
         b"mode=recovery\n" => Ok(Some(StorageTestMode::Recovery)),
+        b"mode=disconnect\n" => Ok(Some(StorageTestMode::Disconnect)),
+        b"mode=nvme-write\n" => Ok(Some(StorageTestMode::NvmeWrite)),
+        b"mode=nvme-verify\n" => Ok(Some(StorageTestMode::NvmeVerify)),
+        b"mode=state-write\n" => Ok(Some(StorageTestMode::PersistentWrite)),
+        b"mode=state-verify\n" => Ok(Some(StorageTestMode::PersistentVerify)),
+        b"mode=vfs-write\n" => Ok(Some(StorageTestMode::VfsWrite)),
+        b"mode=vfs-verify\n" => Ok(Some(StorageTestMode::VfsVerify)),
         _ => Err(()),
     }
 }
@@ -118,6 +170,16 @@ fn run_virtio_storage_test(
             }
         }
         StorageTestMode::Recovery => return Err("recovery mode is AHCI-only"),
+        StorageTestMode::Disconnect => return Err("disconnect mode is USB-only"),
+        StorageTestMode::NvmeWrite | StorageTestMode::NvmeVerify => {
+            return Err("NVMe test mode is controller-specific")
+        }
+        StorageTestMode::PersistentWrite | StorageTestMode::PersistentVerify => {
+            return Err("persistent-state mode is kernel-managed")
+        }
+        StorageTestMode::VfsWrite | StorageTestMode::VfsVerify => {
+            return Err("root VFS mode is kernel-managed")
+        }
     }
 
     let mut mbr = [0u8; 512];
@@ -168,6 +230,16 @@ fn run_virtio_storage_test(
             }
         }
         StorageTestMode::Recovery => return Err("recovery mode is AHCI-only"),
+        StorageTestMode::Disconnect => return Err("disconnect mode is USB-only"),
+        StorageTestMode::NvmeWrite | StorageTestMode::NvmeVerify => {
+            return Err("NVMe test mode is controller-specific")
+        }
+        StorageTestMode::PersistentWrite | StorageTestMode::PersistentVerify => {
+            return Err("persistent-state mode is kernel-managed")
+        }
+        StorageTestMode::VfsWrite | StorageTestMode::VfsVerify => {
+            return Err("root VFS mode is kernel-managed")
+        }
     }
     Ok(())
 }
@@ -233,6 +305,16 @@ fn run_ahci_storage_test(
                 return Err("AHCI sector did not persist across restart");
             }
         }
+        StorageTestMode::Disconnect => return Err("disconnect mode is USB-only"),
+        StorageTestMode::NvmeWrite | StorageTestMode::NvmeVerify => {
+            return Err("NVMe test mode is controller-specific")
+        }
+        StorageTestMode::PersistentWrite | StorageTestMode::PersistentVerify => {
+            return Err("persistent-state mode is kernel-managed")
+        }
+        StorageTestMode::VfsWrite | StorageTestMode::VfsVerify => {
+            return Err("root VFS mode is kernel-managed")
+        }
     }
     kprintln!("AHCI test: sector and flush operations passed");
     let mut mbr = [0u8; 512];
@@ -272,8 +354,122 @@ fn run_ahci_storage_test(
                 return Err("AHCI FAT32 did not persist across restart");
             }
         }
+        StorageTestMode::Disconnect => return Err("disconnect mode is USB-only"),
+        StorageTestMode::NvmeWrite | StorageTestMode::NvmeVerify => {
+            return Err("NVMe test mode is controller-specific")
+        }
+        StorageTestMode::PersistentWrite | StorageTestMode::PersistentVerify => {
+            return Err("persistent-state mode is kernel-managed")
+        }
+        StorageTestMode::VfsWrite | StorageTestMode::VfsVerify => {
+            return Err("root VFS mode is kernel-managed")
+        }
     }
     kprintln!("AHCI test: FAT32 operations passed");
+    Ok(())
+}
+
+fn run_xhci_storage_test(
+    device: &mut XhciUsbStorage,
+    mode: StorageTestMode,
+    info: StorageInfo,
+) -> Result<(), &'static str> {
+    if info.block_count < 2 || info.block_size != 512 {
+        return Err("USB test requires at least two 512-byte sectors");
+    }
+    if mode == StorageTestMode::Recovery {
+        return Err("recovery mode is not supported for USB mass storage");
+    }
+    if mode == StorageTestMode::Disconnect {
+        kprintln!("USB test: awaiting QEMU device disconnect");
+        let mut probe = [0u8; 512];
+        for _ in 0..30_000_000 {
+            if device.identify().is_err() {
+                if device.read_blocks(0, &mut probe).is_err() {
+                    kprintln!("USB test: disconnected device I/O rejected");
+                    return Ok(());
+                }
+                return Err("USB read succeeded after disconnect");
+            }
+            core::hint::spin_loop();
+        }
+        return Err("USB device disconnect was not observed");
+    }
+    let lba = info.block_count - 1;
+    let mut expected = [0u8; 512];
+    for (index, byte) in expected.iter_mut().enumerate() {
+        *byte = (index as u8).wrapping_mul(43).wrapping_add(0x39);
+    }
+    let mut actual = [0u8; 512];
+    if mode == StorageTestMode::Write {
+        device
+            .write_blocks(lba, &expected)
+            .map_err(|_| "USB sector write failed")?;
+        device.flush().map_err(|_| "USB cache flush failed")?;
+        device
+            .read_blocks(lba, &mut actual)
+            .map_err(|_| "USB sector readback failed")?;
+        if actual != expected {
+            return Err("USB sector readback mismatch");
+        }
+        kprintln!("USB test: SCSI WRITE(10), SYNCHRONIZE CACHE, READ(10) verified");
+    } else {
+        device
+            .read_blocks(lba, &mut actual)
+            .map_err(|_| "USB persisted sector read failed")?;
+        if actual != expected {
+            return Err("USB test pattern did not persist across restart");
+        }
+        kprintln!("USB test: persisted sector matched after restart");
+    }
+    Ok(())
+}
+
+fn run_nvme_storage_test(
+    device: &mut NvmeBlockDevice,
+    mode: StorageTestMode,
+    info: StorageInfo,
+) -> Result<(), &'static str> {
+    if info.block_count < 2 || info.block_size != 512 {
+        return Err("NVMe test requires at least two 512-byte logical blocks");
+    }
+    let lba = info.block_count - 1;
+    let mut expected = [0u8; 512];
+    for (index, byte) in expected.iter_mut().enumerate() {
+        *byte = (index as u8).wrapping_mul(53).wrapping_add(0x27);
+    }
+    let mut actual = [0u8; 512];
+    match mode {
+        StorageTestMode::NvmeWrite => {
+            if let Err(error) = device.write_blocks(lba, &expected) {
+                kprintln!("NVMe test: write returned {:?}", error);
+                return Err("NVMe block write failed");
+            }
+            if let Err(error) = device.flush() {
+                kprintln!("NVMe test: flush returned {:?}", error);
+                return Err("NVMe namespace flush failed");
+            }
+            if let Err(error) = device.read_blocks(lba, &mut actual) {
+                kprintln!("NVMe test: read-after-write returned {:?}", error);
+                return Err("NVMe read-after-write failed");
+            }
+            if actual != expected {
+                return Err("NVMe read-after-write data mismatch");
+            }
+            kprintln!("NVMe test: write, flush, and read-after-write verified");
+        }
+        StorageTestMode::NvmeVerify => {
+            if let Err(error) = device.read_blocks(lba, &mut actual) {
+                kprintln!("NVMe test: persistence read returned {:?}", error);
+                return Err("NVMe persisted block read failed");
+            }
+            if actual != expected {
+                return Err("NVMe data did not persist across QEMU restart");
+            }
+            kprintln!("NVMe test: persisted block matched after restart");
+        }
+        _ => return Err("not an NVMe storage test mode"),
+    }
     Ok(())
 }
 
@@ -397,11 +593,12 @@ fn report_acpi(boot_info: &BootInfo<'_>) {
     };
     let hhdm_offset = boot_info.hhdm.offset();
     let rsdp_virtual = response.address() as u64;
-    let Some(rsdp_physical) = rsdp_virtual.checked_sub(hhdm_offset) else {
-        kprintln!("ACPI: RSDP address is outside the HHDM");
-        return;
+    let rsdp_physical = if rsdp_virtual >= hhdm_offset {
+        rsdp_virtual - hhdm_offset
+    } else {
+        rsdp_virtual
     };
-    let reader = DirectMapReader::new(hhdm_offset, boot_info.memory_map);
+    let reader = MappedAcpiReader;
     match acpi::discover(rsdp_physical, &reader) {
         Ok(tables) => {
             kprintln!(
@@ -495,6 +692,10 @@ fn report_pci(boot_info: &BootInfo<'_>) {
             finish_storage_test(false);
         }
     };
+    // SAFETY: Test selection is initialized once during hardware startup.
+    unsafe {
+        *core::ptr::addr_of_mut!(STORAGE_TEST_MODE_ACTIVE) = storage_test_mode;
+    }
     if let Some(mode) = storage_test_mode {
         kprintln!("Storage test: explicit {:?} mode enabled", mode);
     }
@@ -644,9 +845,9 @@ fn report_pci(boot_info: &BootInfo<'_>) {
                                 block_device.interrupt_mode(),
                                 block_device.queue_status()
                             );
-                        if let Some(mode) =
-                            storage_test_mode.filter(|mode| *mode != StorageTestMode::Recovery)
-                        {
+                        if let Some(mode) = storage_test_mode.filter(|mode| {
+                            matches!(mode, StorageTestMode::Write | StorageTestMode::Verify)
+                        }) {
                             match run_virtio_storage_test(&mut block_device, mode, info) {
                                 Ok(()) => {
                                     kprintln!("VirtIO test: {:?} phase passed", mode);
@@ -687,7 +888,14 @@ fn report_pci(boot_info: &BootInfo<'_>) {
                             info.block_count,
                             info.block_size
                         );
-                        if let Some(mode) = storage_test_mode {
+                        if let Some(mode) = storage_test_mode.filter(|mode| {
+                            matches!(
+                                mode,
+                                StorageTestMode::Write
+                                    | StorageTestMode::Verify
+                                    | StorageTestMode::Recovery
+                            )
+                        }) {
                             match run_ahci_storage_test(&mut block_device, mode, info) {
                                 Ok(()) => {
                                     kprintln!("AHCI test: {:?} phase passed", mode);
@@ -708,8 +916,104 @@ fn report_pci(boot_info: &BootInfo<'_>) {
                 Err(error) => kprintln!("AHCI Block initialization failed: {:?}", error),
             }
         }
+        if controller.kind == StorageControllerKind::Nvme {
+            match NvmeBlockDevice::initialize(&mut access, &device) {
+                Ok(mut block_device) => match block_device.identify() {
+                    Ok(info) => {
+                        let (serial, model) = block_device.identity();
+                        kprintln!(
+                            "NVMe namespace initialized: PCI {:02x}:{:02x}.{}, NSID={}, model={:?}, serial={:?}, {} blocks x {} bytes, capacity={} bytes, completion=polling",
+                            device.address.bus,
+                            device.address.device,
+                            device.address.function,
+                            block_device.namespace_id(),
+                            model,
+                            serial,
+                            info.block_count,
+                            info.block_size,
+                            info.capacity_bytes().unwrap_or(0)
+                        );
+                        if let Some(mode) = storage_test_mode.filter(|mode| {
+                            matches!(
+                                mode,
+                                StorageTestMode::NvmeWrite | StorageTestMode::NvmeVerify
+                            )
+                        }) {
+                            match run_nvme_storage_test(&mut block_device, mode, info) {
+                                Ok(()) => {
+                                    kprintln!("NVMe test: {:?} phase passed", mode);
+                                    finish_storage_test(true);
+                                }
+                                Err(error) => {
+                                    kprintln!("NVMe test: {:?} phase failed: {}", mode, error);
+                                    finish_storage_test(false);
+                                }
+                            }
+                        }
+                        if register_nvme_block(block_device).is_err() {
+                            kprintln!("NVMe: block registry rejected the namespace");
+                        }
+                    }
+                    Err(error) => kprintln!("NVMe namespace identify failed: {:?}", error),
+                },
+                Err(error) => kprintln!("NVMe controller initialization failed: {:?}", error),
+            }
+        }
+        if controller.kind == StorageControllerKind::UsbHost(UsbHostControllerKind::Xhci) {
+            match XhciUsbStorage::initialize(&mut access, &device) {
+                Ok(mut block_device) => match block_device.identify() {
+                    Ok(info) => {
+                        let (vendor, product) = block_device.usb_identity();
+                        let (inquiry_vendor, inquiry_product) = block_device.inquiry_identity();
+                        kprintln!(
+                            "USB Mass Storage initialized: VID:PID={:04x}:{:04x}, SCSI={:?} {:?}, port={}, {} blocks x {} bytes",
+                            vendor,
+                            product,
+                            core::str::from_utf8(inquiry_vendor).unwrap_or(""),
+                            core::str::from_utf8(inquiry_product).unwrap_or(""),
+                            block_device.root_port(),
+                            info.block_count,
+                            info.block_size
+                        );
+                        if let Some(mode) = storage_test_mode.filter(|mode| {
+                            matches!(
+                                mode,
+                                StorageTestMode::Write
+                                    | StorageTestMode::Verify
+                                    | StorageTestMode::Recovery
+                                    | StorageTestMode::Disconnect
+                            )
+                        }) {
+                            match run_xhci_storage_test(&mut block_device, mode, info) {
+                                Ok(()) => {
+                                    kprintln!("USB test: {:?} phase passed", mode);
+                                    finish_storage_test(true);
+                                }
+                                Err(error) => {
+                                    kprintln!("USB test: {:?} phase failed: {}", mode, error);
+                                    finish_storage_test(false);
+                                }
+                            }
+                        }
+                        if register_xhci_block(block_device).is_err() {
+                            kprintln!("USB Mass Storage: block registry rejected the device");
+                        }
+                    }
+                    Err(error) => kprintln!("USB Mass Storage identify failed: {:?}", error),
+                },
+                Err(error) => kprintln!("xHCI mass-storage initialization failed: {:?}", error),
+            }
+        }
     }
-    if storage_test_mode.is_some() {
+    if storage_test_mode.is_some_and(|mode| {
+        !matches!(
+            mode,
+            StorageTestMode::PersistentWrite
+                | StorageTestMode::PersistentVerify
+                | StorageTestMode::VfsWrite
+                | StorageTestMode::VfsVerify
+        )
+    }) {
         kprintln!("Storage test: no usable device for the selected mode");
         finish_storage_test(false);
     }
@@ -806,6 +1110,42 @@ fn report_pci(boot_info: &BootInfo<'_>) {
         }
         Ok(())
     }
+    fn register_nvme_block(device: NvmeBlockDevice) -> Result<(), ()> {
+        // SAFETY: Hardware discovery runs once during single-CPU startup.
+        unsafe {
+            let count = &mut *core::ptr::addr_of_mut!(NVME_BLOCK_SLOT_COUNT);
+            if *count == STORAGE_DEVICE_LIMIT {
+                return Err(());
+            }
+            let slots = core::ptr::addr_of_mut!(NVME_BLOCK_SLOTS)
+                .cast::<core::mem::MaybeUninit<NvmeBlockDevice>>();
+            (*slots.add(*count)).write(device);
+            let driver = &mut *(*slots.add(*count)).as_mut_ptr();
+            let registry = &mut *core::ptr::addr_of_mut!(STORAGE_REGISTRY);
+            let id = (*count as u32) + 301;
+            registry.register(id, driver).map_err(|_| ())?;
+            *count += 1;
+        }
+        Ok(())
+    }
+    fn register_xhci_block(device: XhciUsbStorage) -> Result<(), ()> {
+        // SAFETY: Hardware discovery runs once during single-CPU startup.
+        unsafe {
+            let count = &mut *core::ptr::addr_of_mut!(XHCI_BLOCK_SLOT_COUNT);
+            if *count == STORAGE_DEVICE_LIMIT {
+                return Err(());
+            }
+            let slots = core::ptr::addr_of_mut!(XHCI_BLOCK_SLOTS)
+                .cast::<core::mem::MaybeUninit<XhciUsbStorage>>();
+            (*slots.add(*count)).write(device);
+            let driver = &mut *(*slots.add(*count)).as_mut_ptr();
+            let registry = &mut *core::ptr::addr_of_mut!(STORAGE_REGISTRY);
+            let id = (*count as u32) + 201;
+            registry.register(id, driver).map_err(|_| ())?;
+            *count += 1;
+        }
+        Ok(())
+    }
     if storage_inventory_full {
         kprintln!("storage: controller inventory is full; additional devices may not be listed");
     }
@@ -820,4 +1160,440 @@ fn report_pci(boot_info: &BootInfo<'_>) {
     if gpu_inventory_full {
         kprintln!("GPU: inventory is incomplete; additional adapters may not be listed");
     }
+    let system_volume_found = discover_system_volume();
+    if storage_test_mode.is_some_and(|mode| {
+        matches!(
+            mode,
+            StorageTestMode::PersistentWrite
+                | StorageTestMode::PersistentVerify
+                | StorageTestMode::VfsWrite
+                | StorageTestMode::VfsVerify
+        )
+    }) && !system_volume_found
+    {
+        kprintln!("Storage test: labelled system volume unavailable");
+        finish_storage_test(false);
+    }
+    if let Some(mode @ (StorageTestMode::VfsWrite | StorageTestMode::VfsVerify)) = storage_test_mode
+    {
+        let success = run_root_vfs_test(matches!(mode, StorageTestMode::VfsWrite));
+        kprintln!(
+            "Root VFS test: {} {}",
+            if matches!(mode, StorageTestMode::VfsWrite) {
+                "write"
+            } else {
+                "verify"
+            },
+            if success { "passed" } else { "failed" }
+        );
+        finish_storage_test(success);
+    }
+}
+
+fn run_root_vfs_test(write: bool) -> bool {
+    use nepos_kernel::storage::{Fat32VfsFilesystem, VfsFilesystem};
+    const PAYLOAD: &[u8] = b"Phase 28 root VFS persisted across QEMU processes.";
+    let Some(volume) = (unsafe { *core::ptr::addr_of!(SYSTEM_VOLUME) }) else {
+        return false;
+    };
+    let mut device = RegisteredBlockAdapter {
+        id: volume.device_id,
+    };
+    let mut filesystem = Fat32VfsFilesystem::new_bounded(
+        &mut device,
+        volume.device_id,
+        volume.partition_lba,
+        volume.partition_sectors,
+    );
+    if filesystem.mount(volume.device_id, false).is_err() {
+        return false;
+    }
+    let path = "/Persistent long-name UTF-16 test 日本語.txt";
+    if write {
+        if filesystem.metadata(path).is_ok() && filesystem.remove(path).is_err() {
+            return false;
+        }
+        if filesystem.create(path, None, false).is_err() {
+            return false;
+        }
+        let Ok((handle, _)) = filesystem.open(path, true) else {
+            return false;
+        };
+        let written = filesystem.write(handle, 0, PAYLOAD);
+        let closed = filesystem.close(handle);
+        if written != Ok(PAYLOAD.len()) || closed.is_err() || filesystem.flush().is_err() {
+            return false;
+        }
+        true
+    } else {
+        let Ok((handle, metadata)) = filesystem.open(path, false) else {
+            return false;
+        };
+        let mut output = [0u8; 128];
+        let result = filesystem.read(handle, 0, &mut output);
+        let close = filesystem.close(handle);
+        result == Ok(PAYLOAD.len())
+            && output[..PAYLOAD.len()] == *PAYLOAD
+            && metadata.size == PAYLOAD.len() as u64
+            && close.is_ok()
+    }
+}
+
+const SYSTEM_VOLUME_LABEL: &[u8; 11] = b"NEPOS SYS  ";
+
+struct RegisteredBlockAdapter {
+    id: u32,
+}
+
+impl BlockDevice for RegisteredBlockAdapter {
+    fn identify(&mut self) -> Result<StorageInfo, DeviceError> {
+        // SAFETY: Persistent filesystem access is serialized on the BSP outside interrupt context.
+        unsafe {
+            (&*core::ptr::addr_of!(STORAGE_REGISTRY))
+                .device(self.id)
+                .filter(|device| device.status == nepos_kernel::storage::BlockDeviceStatus::Present)
+                .map(|device| device.info)
+                .ok_or(DeviceError::NotInitialized)
+        }
+    }
+
+    fn read_blocks(&mut self, lba: u64, output: &mut [u8]) -> Result<(), DeviceError> {
+        // SAFETY: Persistent filesystem access is serialized on the BSP outside interrupt context.
+        unsafe {
+            (&mut *core::ptr::addr_of_mut!(STORAGE_REGISTRY))
+                .read(self.id, lba, output)
+                .map_err(map_registry_error)
+        }
+    }
+
+    fn write_blocks(&mut self, lba: u64, input: &[u8]) -> Result<(), DeviceError> {
+        // SAFETY: Persistent filesystem access is serialized on the BSP outside interrupt context.
+        unsafe {
+            (&mut *core::ptr::addr_of_mut!(STORAGE_REGISTRY))
+                .write(self.id, lba, input)
+                .map_err(map_registry_error)
+        }
+    }
+
+    fn flush(&mut self) -> Result<(), DeviceError> {
+        // SAFETY: Persistent filesystem access is serialized on the BSP outside interrupt context.
+        unsafe {
+            (&mut *core::ptr::addr_of_mut!(STORAGE_REGISTRY))
+                .flush(self.id)
+                .map_err(map_registry_error)
+        }
+    }
+}
+
+fn map_registry_error(error: nepos_kernel::storage::BlockRegistryError) -> DeviceError {
+    use nepos_kernel::storage::BlockRegistryError;
+    match error {
+        BlockRegistryError::DeviceError(error) => error,
+        BlockRegistryError::OutOfRange => DeviceError::OutOfRange,
+        BlockRegistryError::InvalidBuffer => DeviceError::InvalidBuffer,
+        BlockRegistryError::ReadOnly => DeviceError::IoFailure,
+        BlockRegistryError::InvalidId
+        | BlockRegistryError::DuplicateId
+        | BlockRegistryError::CapacityReached
+        | BlockRegistryError::NotFound => DeviceError::NotInitialized,
+    }
+}
+
+fn discover_system_volume() -> bool {
+    let devices = {
+        // SAFETY: Storage registration has completed and no other caller mutates the registry.
+        let registry = unsafe { &*core::ptr::addr_of!(STORAGE_REGISTRY) };
+        let mut records = [None; STORAGE_DEVICE_LIMIT];
+        for (index, record) in registry.devices().take(STORAGE_DEVICE_LIMIT).enumerate() {
+            records[index] = Some(record);
+        }
+        records
+    };
+    for record in devices.into_iter().flatten() {
+        if record.status != nepos_kernel::storage::BlockDeviceStatus::Present {
+            continue;
+        }
+        let mut candidates = [None; 133];
+        let mut candidate_count = 1usize;
+        candidates[0] = Some((0, record.info.block_count));
+        let mut mbr = [0u8; 512];
+        // SAFETY: Access is serialized during hardware discovery.
+        let read_mbr = unsafe {
+            (&mut *core::ptr::addr_of_mut!(STORAGE_REGISTRY)).read(record.id, 0, &mut mbr)
+        };
+        if read_mbr.is_ok() {
+            if mbr_has_protective_gpt(&mbr) {
+                if let Err(error) = append_gpt_partitions(
+                    record.id,
+                    record.info.block_count,
+                    &mbr,
+                    &mut candidates,
+                    &mut candidate_count,
+                ) {
+                    kprintln!("storage: GPT partition table rejected: {:?}", error);
+                }
+            } else if let Ok(table) =
+                PartitionTable::parse_mbr_bounded(&mbr, record.info.block_count)
+            {
+                for partition in table.partitions() {
+                    if matches!(partition.kind, PartitionKind::Mbr(0x0b | 0x0c)) {
+                        if candidate_count < candidates.len() {
+                            candidates[candidate_count] =
+                                Some((partition.start_lba, partition.lba_count));
+                            candidate_count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        for (partition_lba, partition_sectors) in
+            candidates[..candidate_count].iter().flatten().copied()
+        {
+            let mut adapter = RegisteredBlockAdapter { id: record.id };
+            if let Ok(volume) =
+                Fat32Volume::mount_bounded(&mut adapter, partition_lba, partition_sectors, true)
+            {
+                if volume.volume_label() == SYSTEM_VOLUME_LABEL {
+                    // SAFETY: One system volume is selected once, before runtime services start.
+                    unsafe {
+                        *core::ptr::addr_of_mut!(SYSTEM_VOLUME) = Some(SystemVolume {
+                            device_id: record.id,
+                            partition_lba,
+                            partition_sectors,
+                        });
+                    }
+                    let selected = SystemVolume {
+                        device_id: record.id,
+                        partition_lba,
+                        partition_sectors,
+                    };
+                    match mount_persistent_root(selected) {
+                        Ok(()) => kprintln!(
+                            "storage: persistent FAT32 root mounted at / before service startup"
+                        ),
+                        Err(error) => kprintln!(
+                            "storage: persistent root mount failed; initramfs recovery remains active: {:?}",
+                            error
+                        ),
+                    }
+                    kprintln!(
+                        "storage: persistent NepOS system volume validated; device={} start_lba={}",
+                        record.id,
+                        partition_lba
+                    );
+                    return true;
+                }
+            }
+        }
+    }
+    kprintln!("storage: no explicitly labelled NepOS system volume; persistence unavailable");
+    false
+}
+
+fn mount_persistent_root(volume: SystemVolume) -> Result<(), nepos_kernel::storage::StorageError> {
+    // SAFETY: Hardware discovery runs once on the BSP before services start. The adapter,
+    // filesystem, and mount table are retained for the kernel lifetime and never relocated.
+    unsafe {
+        if *core::ptr::addr_of!(ROOT_VFS_MOUNTED) {
+            return Err(nepos_kernel::storage::StorageError::MountExists);
+        }
+        let adapter_storage = &mut *core::ptr::addr_of_mut!(ROOT_VFS_ADAPTER);
+        adapter_storage.write(RegisteredBlockAdapter {
+            id: volume.device_id,
+        });
+        let adapter: &'static mut RegisteredBlockAdapter = &mut *adapter_storage.as_mut_ptr();
+        let filesystem = Fat32VfsFilesystem::new_bounded(
+            adapter,
+            volume.device_id,
+            volume.partition_lba,
+            volume.partition_sectors,
+        );
+        let filesystem_storage = &mut *core::ptr::addr_of_mut!(ROOT_VFS_FILESYSTEM);
+        filesystem_storage.write(filesystem);
+        let filesystem: &'static mut Fat32VfsFilesystem<'static> =
+            &mut *filesystem_storage.as_mut_ptr();
+        let filesystem: &'static mut dyn VfsFilesystem = filesystem;
+        (&mut *core::ptr::addr_of_mut!(ROOT_VFS_TABLE)).mount(
+            "/",
+            MountKind::Fat32,
+            volume.device_id,
+            false,
+            filesystem,
+        )?;
+        *core::ptr::addr_of_mut!(ROOT_VFS_MOUNTED) = true;
+    }
+    Ok(())
+}
+
+pub fn root_filesystem_mounted() -> bool {
+    // SAFETY: The flag is written once during hardware initialization before desktop startup.
+    unsafe { *core::ptr::addr_of!(ROOT_VFS_MOUNTED) }
+}
+
+fn mbr_has_protective_gpt(mbr: &[u8; 512]) -> bool {
+    mbr[510] == 0x55 && mbr[511] == 0xaa && (0..4).any(|index| mbr[446 + index * 16 + 4] == 0xee)
+}
+
+fn append_gpt_partitions(
+    device_id: u32,
+    block_count: u64,
+    protective_mbr: &[u8; 512],
+    candidates: &mut [Option<(u64, u64)>],
+    candidate_count: &mut usize,
+) -> Result<(), PartitionTableError> {
+    let mut header = [0u8; 512];
+    unsafe {
+        (&mut *core::ptr::addr_of_mut!(STORAGE_REGISTRY))
+            .read(device_id, 1, &mut header)
+            .map_err(|_| PartitionTableError::DeviceRead)?;
+    }
+    if &header[..8] != b"EFI PART" {
+        return Err(PartitionTableError::InvalidGptHeader);
+    }
+    let entry_lba = u64::from_le_bytes(
+        header[72..80]
+            .try_into()
+            .map_err(|_| PartitionTableError::InvalidGptHeader)?,
+    );
+    let entry_count = u32::from_le_bytes(
+        header[80..84]
+            .try_into()
+            .map_err(|_| PartitionTableError::InvalidGptHeader)?,
+    ) as usize;
+    let entry_size = u32::from_le_bytes(
+        header[84..88]
+            .try_into()
+            .map_err(|_| PartitionTableError::InvalidGptHeader)?,
+    ) as usize;
+    let entry_bytes = entry_count
+        .checked_mul(entry_size)
+        .filter(|_| (1..=128).contains(&entry_count) && entry_size == 128)
+        .ok_or(PartitionTableError::InvalidGptHeader)?;
+    let entry_sectors = entry_bytes.div_ceil(512);
+    let mut entries = [0u8; 128 * 128];
+    let mut sector = [0u8; 512];
+    for index in 0..entry_sectors {
+        let lba = entry_lba
+            .checked_add(index as u64)
+            .ok_or(PartitionTableError::InvalidGptHeader)?;
+        unsafe {
+            (&mut *core::ptr::addr_of_mut!(STORAGE_REGISTRY))
+                .read(device_id, lba, &mut sector)
+                .map_err(|_| PartitionTableError::DeviceRead)?;
+        }
+        let start = index * 512;
+        let length = (entry_bytes - start).min(512);
+        entries[start..start + length].copy_from_slice(&sector[..length]);
+    }
+    let table = match PartitionTable::parse_gpt_bounded(
+        protective_mbr,
+        &header,
+        &entries[..entry_bytes],
+        block_count,
+    ) {
+        Ok(table) => table,
+        Err(error) => {
+            kprintln!("storage: GPT validation failed: {:?}", error);
+            return Err(PartitionTableError::InvalidTable);
+        }
+    };
+    for partition in table.partitions() {
+        if *candidate_count == candidates.len() {
+            return Err(PartitionTableError::TooManyPartitions);
+        }
+        candidates[*candidate_count] = Some((partition.start_lba, partition.lba_count));
+        *candidate_count += 1;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PartitionTableError {
+    DeviceRead,
+    InvalidGptHeader,
+    InvalidTable,
+    TooManyPartitions,
+}
+
+pub fn persistent_test_mode() -> Option<bool> {
+    // SAFETY: The startup test mode is immutable after hardware discovery.
+    match unsafe { *core::ptr::addr_of!(STORAGE_TEST_MODE_ACTIVE) } {
+        Some(StorageTestMode::PersistentWrite) => Some(true),
+        Some(StorageTestMode::PersistentVerify) => Some(false),
+        _ => None,
+    }
+}
+
+pub fn finish_persistent_test(success: bool) -> ! {
+    let phase = match unsafe { *core::ptr::addr_of!(STORAGE_TEST_MODE_ACTIVE) } {
+        Some(StorageTestMode::PersistentWrite) => "state-write",
+        Some(StorageTestMode::PersistentVerify) => "state-verify",
+        _ => "state",
+    };
+    kprintln!(
+        "Phase 7 test: {} {}",
+        phase,
+        if success { "passed" } else { "failed" }
+    );
+    finish_storage_test(success)
+}
+
+pub fn persistent_volume_available() -> bool {
+    // SAFETY: This is an atomic copy of immutable discovery state after boot setup.
+    unsafe { (*core::ptr::addr_of!(SYSTEM_VOLUME)).is_some() }
+}
+
+pub fn system_volume_partition_lba() -> Option<u64> {
+    // SAFETY: The selected volume is immutable after one-time hardware discovery.
+    unsafe {
+        (*core::ptr::addr_of!(SYSTEM_VOLUME))
+            .as_ref()
+            .map(|volume| volume.partition_lba)
+    }
+}
+
+pub fn registered_block_devices(
+) -> [Option<nepos_kernel::storage::RegisteredBlockDevice>; STORAGE_DEVICE_LIMIT] {
+    // SAFETY: Hardware discovery and registration finish before the desktop starts; snapshots
+    // copy only bounded metadata and do not retain references to device drivers.
+    unsafe {
+        let registry = &*core::ptr::addr_of!(STORAGE_REGISTRY);
+        let mut devices = [None; STORAGE_DEVICE_LIMIT];
+        for (index, device) in registry.devices().take(STORAGE_DEVICE_LIMIT).enumerate() {
+            devices[index] = Some(device);
+        }
+        devices
+    }
+}
+
+pub fn load_persistent_state(
+    output: &mut [u8],
+) -> Result<Option<(u64, usize)>, PersistentStoreError> {
+    with_system_volume(|volume| PersistentFileStore::load(volume, output))
+}
+
+pub fn save_persistent_state(payload: &[u8]) -> Result<u64, PersistentStoreError> {
+    with_system_volume(|volume| PersistentFileStore::save(volume, payload))
+}
+
+fn with_system_volume<T>(
+    operation: impl FnOnce(&mut Fat32Volume<'_>) -> Result<T, PersistentStoreError>,
+) -> Result<T, PersistentStoreError> {
+    // SAFETY: Calls are serialized on the BSP and never happen in interrupt context.
+    let selected = unsafe { *core::ptr::addr_of!(SYSTEM_VOLUME) }
+        .ok_or(PersistentStoreError::VolumeUnavailable)?;
+    let mut adapter = RegisteredBlockAdapter {
+        id: selected.device_id,
+    };
+    let mut volume = Fat32Volume::mount_bounded(
+        &mut adapter,
+        selected.partition_lba,
+        selected.partition_sectors,
+        false,
+    )
+    .map_err(PersistentStoreError::Filesystem)?;
+    if volume.volume_label() != SYSTEM_VOLUME_LABEL {
+        return Err(PersistentStoreError::VolumeUnavailable);
+    }
+    operation(&mut volume)
 }
